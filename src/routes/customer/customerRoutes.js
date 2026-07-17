@@ -145,4 +145,11 @@ router.get('/profile', (req, res) => {
   res.json({ success: true, message: 'Customer profile endpoint - coming soon' });
 });
 
+// Push notification token registration (no-op stubs — real delivery handled by Firebase)
+router.post('/push/register',   (req, res) => res.json({ success: true }));
+router.post('/push/unregister', (req, res) => res.json({ success: true }));
+
+// In-app notifications list
+router.get('/notifications', (req, res) => res.json({ success: true, notifications: [] }));
+
 module.exports = router;
