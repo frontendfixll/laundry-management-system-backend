@@ -14,6 +14,7 @@ const addressRoutes = require('./routes/addresses');
 const statsRoutes = require('./routes/stats');
 const servicesRoutes = require('./routes/services');
 const customerRoutes = require('./routes/customer/customerRoutes');
+const customerAuthRoutes = require('./routes/customer/customerAuthRoutes');
 const adminRoutes = require('./routes/admin/adminRoutes');
 const centerAdminRoutes = require('./routes/centerAdmin/centerAdminRoutes');
 
@@ -317,6 +318,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/addresses', addressRoutes);
 app.use('/api/stats', statsRoutes);
 app.use('/api/services', servicesRoutes);
+app.use('/api/customer/auth', customerAuthRoutes); // public — must be before customerRoutes
 app.use('/api/customer', customerRoutes);
 app.use('/api/admin', adminRoutes);
 
