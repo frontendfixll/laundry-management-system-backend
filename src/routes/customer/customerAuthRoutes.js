@@ -45,14 +45,11 @@ router.get('/google/callback', (req, res) => {
       ? base + '?access_token=' + encodeURIComponent(token)
       : base + '?error=' + encodeURIComponent(error || 'cancelled');
 
-    // Wire up button (user gesture allows custom-scheme navigation on Android Chrome)
+    // Set href — native anchor click fires Android intent for custom scheme.
+    // No onclick/preventDefault: that breaks the user-gesture chain on Chrome.
     document.getElementById('btn').href = url;
-    document.getElementById('btn').onclick = function(e) {
-      e.preventDefault();
-      window.location.href = url;
-    };
 
-    // Also attempt auto-redirect (works on iOS and some Android versions)
+    // Auto-redirect attempt (works on iOS; blocked on Android Chrome but harmless)
     try { window.location.replace(url); } catch(e) {}
   </script>
 </body>
