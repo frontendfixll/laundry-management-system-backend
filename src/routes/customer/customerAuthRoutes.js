@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { protect } = require('../../middlewares/auth');
+const OAuthHandoff = require('../../models/OAuthHandoff');
 const {
   sendOtp,
   verifyOtp,
@@ -8,7 +9,10 @@ const {
   getMe,
 } = require('../../controllers/customer/customerAuthController');
 
-// Google OAuth callback — receives token from Google, redirects back into the app
+// Google OAuth callback — page is loaded by Chrome after Google auth.
+// Reads the access_token from the URL fragment (client-side only) and the
+// session code from the query string, then POSTs both to /token-handoff so
+// the mobile app can poll for the token without any custom-scheme navigation.
 router.get('/google/callback', (req, res) => {
   res.send(`<!DOCTYPE html>
 <html>
@@ -22,52 +26,86 @@ router.get('/google/callback', (req, res) => {
     .card{background:#fff;border-radius:20px;padding:36px 28px;text-align:center;max-width:320px;width:100%;box-shadow:0 4px 24px rgba(0,0,0,0.08)}
     .emoji{font-size:52px;margin-bottom:16px}
     h2{font-size:20px;font-weight:700;color:#1C1C1E;margin-bottom:8px}
-    p{font-size:14px;color:#888;margin-bottom:28px;line-height:1.5}
-    .btn{display:block;width:100%;background:#E8642A;color:#fff;border:none;border-radius:14px;padding:16px;font-size:16px;font-weight:700;cursor:pointer;text-decoration:none;line-height:1}
-    .btn:active{opacity:0.85}
+    p{font-size:14px;color:#888;line-height:1.5;margin-bottom:0}
     .hint{font-size:12px;color:#bbb;margin-top:16px}
+    .spinner{display:inline-block;width:36px;height:36px;border:3px solid #f0e0d8;border-top-color:#E8642A;border-radius:50%;animation:spin 0.8s linear infinite;margin-bottom:20px}
+    @keyframes spin{to{transform:rotate(360deg)}}
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="emoji">🧺</div>
-    <h2>Sign in complete!</h2>
-    <p>Tap the button below to return to LaundryLobby.</p>
-    <a id="btn" class="btn" href="#">Open LaundryLobby</a>
-    <p class="hint">If the app doesn't open, close this window and try again.</p>
+  <div class="card" id="loading">
+    <div class="spinner"></div>
+    <h2>Completing sign in…</h2>
+    <p>Please wait a moment.</p>
+  </div>
+  <div class="card" id="done" style="display:none">
+    <div class="emoji">✅</div>
+    <h2>Signed in!</h2>
+    <p>Return to the LaundryLobby app to continue.</p>
+    <p class="hint">You can now close this window.</p>
+  </div>
+  <div class="card" id="error" style="display:none">
+    <div class="emoji">❌</div>
+    <h2>Sign-in failed</h2>
+    <p>Please close this window and try again.</p>
   </div>
   <script>
-    var params = new URLSearchParams(window.location.hash.substring(1));
-    var token = params.get('access_token');
-    var error = params.get('error');
-    var base = 'laundrylobby://expo-auth-session';
-    var customUrl = token
-      ? base + '?access_token=' + encodeURIComponent(token)
-      : base + '?error=' + encodeURIComponent(error || 'cancelled');
+    function show(id) {
+      ['loading','done','error'].forEach(function(s) {
+        document.getElementById(s).style.display = s === id ? '' : 'none';
+      });
+    }
 
-    // Chrome Custom Tabs blocks laundrylobby:// navigation.
-    // Use Android intent:// URL instead — Chrome fires this as an Android intent,
-    // which Expo's RedirectActivity catches and resolves openAuthSessionAsync.
-    var dataPath = token
-      ? 'expo-auth-session?access_token=' + encodeURIComponent(token)
-      : 'expo-auth-session?error=' + encodeURIComponent(error || 'cancelled');
-    var fallback = encodeURIComponent('https://laundrylobbybackend.vercel.app/api/customer/auth/google/callback');
-    var intentUrl = 'intent://' + dataPath
-      + '#Intent;scheme=laundrylobby;package=com.laundrylobby.customer'
-      + ';S.browser_fallback_url=' + fallback
-      + ';end';
+    var hash   = new URLSearchParams(window.location.hash.substring(1));
+    var search = new URLSearchParams(window.location.search);
+    var token  = hash.get('access_token');
+    var state  = search.get('state');
 
-    // Android: use intent URL; iOS/others: use custom scheme directly
-    var isAndroid = /android/i.test(navigator.userAgent);
-    document.getElementById('btn').href = isAndroid ? intentUrl : customUrl;
-
-    // iOS auto-redirect (SFSafariViewController allows custom schemes)
-    if (!isAndroid) {
-      try { window.location.replace(customUrl); } catch(e) {}
+    if (!token || !state) {
+      show('error');
+    } else {
+      fetch('/api/customer/auth/google/token-handoff', {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body:    JSON.stringify({ code: state, accessToken: token })
+      }).then(function(r) {
+        show(r.ok ? 'done' : 'error');
+      }).catch(function() { show('error'); });
     }
   </script>
 </body>
 </html>`);
+});
+
+// Store token for polling — called by the browser callback page
+router.post('/google/token-handoff', async (req, res) => {
+  const { code, accessToken } = req.body;
+  if (!code || !accessToken) return res.status(400).json({ error: 'Missing fields' });
+  try {
+    await OAuthHandoff.findOneAndUpdate(
+      { code },
+      { code, accessToken },
+      { upsert: true, new: true }
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[token-handoff] store error:', err);
+    res.status(500).json({ error: 'Store failed' });
+  }
+});
+
+// Poll for token — called by the mobile app every 2s
+router.get('/google/token-handoff', async (req, res) => {
+  const { code } = req.query;
+  if (!code) return res.status(400).json({ error: 'Missing code' });
+  try {
+    const handoff = await OAuthHandoff.findOneAndDelete({ code });
+    if (!handoff) return res.json({ found: false });
+    res.json({ found: true, accessToken: handoff.accessToken });
+  } catch (err) {
+    console.error('[token-handoff] retrieve error:', err);
+    res.status(500).json({ error: 'Retrieve failed' });
+  }
 });
 
 // Public
