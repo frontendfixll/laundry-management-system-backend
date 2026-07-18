@@ -59,18 +59,26 @@ router.get('/google/callback', (req, res) => {
     var hash   = new URLSearchParams(window.location.hash.substring(1));
     var search = new URLSearchParams(window.location.search);
     var token  = hash.get('access_token');
-    var state  = search.get('state');
+    // Google returns state in search params AND/OR fragment depending on flow
+    var state  = search.get('state') || hash.get('state');
 
     if (!token || !state) {
       show('error');
     } else {
+      var ctrl    = new AbortController();
+      var timeout = setTimeout(function() { ctrl.abort(); }, 12000);
       fetch('/api/customer/auth/google/token-handoff', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ code: state, accessToken: token })
+        body:    JSON.stringify({ code: state, accessToken: token }),
+        signal:  ctrl.signal,
       }).then(function(r) {
+        clearTimeout(timeout);
         show(r.ok ? 'done' : 'error');
-      }).catch(function() { show('error'); });
+      }).catch(function() {
+        clearTimeout(timeout);
+        show('error');
+      });
     }
   </script>
 </body>
@@ -85,7 +93,7 @@ router.post('/google/token-handoff', async (req, res) => {
     await OAuthHandoff.findOneAndUpdate(
       { code },
       { code, accessToken },
-      { upsert: true, new: true }
+      { upsert: true, new: true, maxTimeMS: 8000 }
     );
     res.json({ ok: true });
   } catch (err) {
