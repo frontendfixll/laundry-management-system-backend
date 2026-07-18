@@ -41,16 +41,30 @@ router.get('/google/callback', (req, res) => {
     var token = params.get('access_token');
     var error = params.get('error');
     var base = 'laundrylobby://expo-auth-session';
-    var url = token
+    var customUrl = token
       ? base + '?access_token=' + encodeURIComponent(token)
       : base + '?error=' + encodeURIComponent(error || 'cancelled');
 
-    // Set href — native anchor click fires Android intent for custom scheme.
-    // No onclick/preventDefault: that breaks the user-gesture chain on Chrome.
-    document.getElementById('btn').href = url;
+    // Chrome Custom Tabs blocks laundrylobby:// navigation.
+    // Use Android intent:// URL instead — Chrome fires this as an Android intent,
+    // which Expo's RedirectActivity catches and resolves openAuthSessionAsync.
+    var dataPath = token
+      ? 'expo-auth-session?access_token=' + encodeURIComponent(token)
+      : 'expo-auth-session?error=' + encodeURIComponent(error || 'cancelled');
+    var fallback = encodeURIComponent('https://laundrylobbybackend.vercel.app/api/customer/auth/google/callback');
+    var intentUrl = 'intent://' + dataPath
+      + '#Intent;scheme=laundrylobby;package=com.laundrylobby.customer'
+      + ';S.browser_fallback_url=' + fallback
+      + ';end';
 
-    // Auto-redirect attempt (works on iOS; blocked on Android Chrome but harmless)
-    try { window.location.replace(url); } catch(e) {}
+    // Android: use intent URL; iOS/others: use custom scheme directly
+    var isAndroid = /android/i.test(navigator.userAgent);
+    document.getElementById('btn').href = isAndroid ? intentUrl : customUrl;
+
+    // iOS auto-redirect (SFSafariViewController allows custom schemes)
+    if (!isAndroid) {
+      try { window.location.replace(customUrl); } catch(e) {}
+    }
   </script>
 </body>
 </html>`);
