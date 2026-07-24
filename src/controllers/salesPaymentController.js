@@ -3,6 +3,25 @@ const { BillingPlan, TenancyInvoice, TenancyPayment } = require('../models/Tenan
 const { sendSuccess, sendError, asyncHandler } = require('../utils/helpers');
 const { validationResult } = require('express-validator');
 const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+const AuditLog = require('../models/AuditLog');
+
+const auditPayment = (req, action, entity, entityId, details, outcome = 'success', severity = 'medium') => {
+  const actor = req.salesUser || req.admin || {};
+  AuditLog.logAction({
+    who: actor.email || actor.name || 'system',
+    whoId: actor._id || new (require('mongoose').Types.ObjectId)(),
+    role: req.salesUser ? 'Sales User' : 'Super Admin',
+    action,
+    entity,
+    entityId: entityId ? entityId.toString() : 'unknown',
+    ipAddress: req.ip || '127.0.0.1',
+    userAgent: req.get('user-agent') || 'Unknown',
+    outcome,
+    severity,
+    details,
+    complianceFlags: ['PCI_DSS', 'FINANCIAL_DATA']
+  }).catch(() => {}); // non-blocking — never let audit failure break the response
+};
 
 /**
  * Get all payments with filters
@@ -61,10 +80,10 @@ exports.getPayment = asyncHandler(async (req, res) => {
     .populate('invoice', 'invoiceNumber amount billingPeriod');
 
   if (!payment) {
-    return sendError(res, 'Payment not found', 404);
+    return sendError(res, 'NOT_FOUND', 'Payment not found', 404);
   }
 
-  sendSuccess(res, 'Payment retrieved', payment);
+  sendSuccess(res, payment, 'Payment retrieved');
 });
 
 /**
@@ -74,7 +93,7 @@ exports.getPayment = asyncHandler(async (req, res) => {
 exports.generatePaymentLink = asyncHandler(async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    return sendError(res, 'Validation failed', 400, errors.array());
+    return sendError(res, 'VALIDATION_ERROR', 'Validation failed', 400);
   }
 
   const { tenancyId, amount, description, invoiceId } = req.body;
@@ -82,7 +101,7 @@ exports.generatePaymentLink = asyncHandler(async (req, res) => {
   // Verify tenancy exists
   const tenancy = await Tenancy.findById(tenancyId).populate('owner');
   if (!tenancy) {
-    return sendError(res, 'Tenancy not found', 404);
+    return sendError(res, 'NOT_FOUND', 'Tenancy not found', 404);
   }
 
   try {
@@ -110,7 +129,7 @@ exports.generatePaymentLink = asyncHandler(async (req, res) => {
       metadata: {
         tenancyId: tenancy._id.toString(),
         invoiceId: invoiceId || '',
-        salesUserId: (req.salesUser?._id || req.admin?._id).toString()
+        salesUserId: (req.salesUser?._id || req.admin?._id)?.toString() || 'unknown'
       }
     });
 
@@ -131,13 +150,10 @@ exports.generatePaymentLink = asyncHandler(async (req, res) => {
       }
     });
 
-    sendSuccess(res, 'Payment link generated successfully', {
-      payment,
-      paymentLink: paymentLink.url
-    });
+    sendSuccess(res, { payment, paymentLink: paymentLink.url }, 'Payment link generated successfully');
   } catch (error) {
     console.error('Stripe payment link error:', error);
-    return sendError(res, 'Failed to generate payment link: ' + error.message, 500);
+    return sendError(res, 'STRIPE_ERROR', 'Failed to generate payment link: ' + error.message, 500);
   }
 });
 
@@ -148,7 +164,7 @@ exports.generatePaymentLink = asyncHandler(async (req, res) => {
 exports.recordOfflinePayment = asyncHandler(async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    return sendError(res, 'Validation failed', 400, errors.array());
+    return sendError(res, 'VALIDATION_ERROR', 'Validation failed', 400);
   }
 
   const {
@@ -164,7 +180,7 @@ exports.recordOfflinePayment = asyncHandler(async (req, res) => {
   // Verify tenancy exists
   const tenancy = await Tenancy.findById(tenancyId);
   if (!tenancy) {
-    return sendError(res, 'Tenancy not found', 404);
+    return sendError(res, 'NOT_FOUND', 'Tenancy not found', 404);
   }
 
   // Create payment record
@@ -197,13 +213,23 @@ exports.recordOfflinePayment = asyncHandler(async (req, res) => {
     }
   }
 
-  // Update sales user performance
-  await req.salesUser.updatePerformance({
-    totalRevenue: req.salesUser.performance.totalRevenue + amount,
-    currentMonthRevenue: req.salesUser.performance.currentMonthRevenue + amount
+  // Update sales user performance (only when the caller is a sales user, not an admin)
+  if (req.salesUser) {
+    await req.salesUser.updatePerformance({
+      totalRevenue: req.salesUser.performance.totalRevenue + amount,
+      currentMonthRevenue: req.salesUser.performance.currentMonthRevenue + amount
+    });
+  }
+
+  auditPayment(req, 'PROCESS_PAYMENT', 'Transaction', payment._id, {
+    method: 'offline',
+    amount,
+    paymentMethod,
+    tenancyId,
+    invoiceId: invoiceId || null
   });
 
-  sendSuccess(res, 'Offline payment recorded successfully', payment, 201);
+  sendSuccess(res, payment, 'Offline payment recorded successfully', 201);
 });
 
 /**
@@ -215,11 +241,11 @@ exports.markInvoiceAsPaid = asyncHandler(async (req, res) => {
   
   const invoice = await TenancyInvoice.findById(req.params.invoiceId);
   if (!invoice) {
-    return sendError(res, 'Invoice not found', 404);
+    return sendError(res, 'NOT_FOUND', 'Invoice not found', 404);
   }
 
   if (invoice.status === 'paid') {
-    return sendError(res, 'Invoice is already marked as paid', 400);
+    return sendError(res, 'ALREADY_PAID', 'Invoice is already marked as paid', 400);
   }
 
   // Update invoice
@@ -246,7 +272,15 @@ exports.markInvoiceAsPaid = asyncHandler(async (req, res) => {
     }
   });
 
-  sendSuccess(res, 'Invoice marked as paid', { invoice, payment });
+  auditPayment(req, 'PROCESS_PAYMENT', 'Transaction', payment._id, {
+    method: 'mark_paid',
+    invoiceId: invoice._id,
+    amount: invoice.amount,
+    paymentMethod: paymentMethod || 'manual',
+    transactionId: transactionId || null
+  });
+
+  sendSuccess(res, { invoice, payment }, 'Invoice marked as paid');
 });
 
 /**
@@ -283,7 +317,7 @@ exports.getInvoices = asyncHandler(async (req, res) => {
   // Get total count
   const total = await TenancyInvoice.countDocuments(filter);
 
-  sendSuccess(res, 'Invoices retrieved', {
+  sendSuccess(res, {
     invoices,
     pagination: {
       page: parseInt(page),
@@ -291,7 +325,7 @@ exports.getInvoices = asyncHandler(async (req, res) => {
       total,
       pages: Math.ceil(total / parseInt(limit))
     }
-  });
+  }, 'Invoices retrieved');
 });
 
 /**
@@ -303,13 +337,13 @@ exports.getInvoice = asyncHandler(async (req, res) => {
     .populate('tenancy', 'name slug owner contact');
 
   if (!invoice) {
-    return sendError(res, 'Invoice not found', 404);
+    return sendError(res, 'NOT_FOUND', 'Invoice not found', 404);
   }
 
   // Get related payments
   const payments = await TenancyPayment.find({ invoice: invoice._id });
 
-  sendSuccess(res, 'Invoice retrieved', { invoice, payments });
+  sendSuccess(res, { invoice, payments }, 'Invoice retrieved');
 });
 
 /**
@@ -319,7 +353,7 @@ exports.getInvoice = asyncHandler(async (req, res) => {
 exports.createInvoice = asyncHandler(async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    return sendError(res, 'Validation failed', 400, errors.array());
+    return sendError(res, 'VALIDATION_ERROR', 'Validation failed', 400);
   }
 
   const {
@@ -334,7 +368,7 @@ exports.createInvoice = asyncHandler(async (req, res) => {
   // Verify tenancy exists
   const tenancy = await Tenancy.findById(tenancyId);
   if (!tenancy) {
-    return sendError(res, 'Tenancy not found', 404);
+    return sendError(res, 'NOT_FOUND', 'Tenancy not found', 404);
   }
 
   // Generate invoice number
@@ -358,7 +392,7 @@ exports.createInvoice = asyncHandler(async (req, res) => {
     }
   });
 
-  sendSuccess(res, 'Invoice created successfully', invoice, 201);
+  sendSuccess(res, invoice, 'Invoice created successfully', 201);
 });
 
 /**
@@ -465,6 +499,11 @@ exports.handleStripeWebhook = asyncHandler(async (req, res) => {
   const sig = req.headers['stripe-signature'];
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
 
+  if (!webhookSecret) {
+    console.error('STRIPE_WEBHOOK_SECRET is not configured');
+    return res.status(500).send('Webhook secret not configured');
+  }
+
   let event;
 
   try {
@@ -472,6 +511,13 @@ exports.handleStripeWebhook = asyncHandler(async (req, res) => {
   } catch (err) {
     console.error('Webhook signature verification failed:', err.message);
     return res.status(400).send(`Webhook Error: ${err.message}`);
+  }
+
+  // Idempotency guard — skip events we have already processed
+  const ProcessedWebhookEvent = require('../models/ProcessedWebhookEvent');
+  const alreadyProcessed = await ProcessedWebhookEvent.exists({ eventId: event.id });
+  if (alreadyProcessed) {
+    return res.json({ received: true, duplicate: true });
   }
 
   // Handle the event
@@ -499,6 +545,20 @@ exports.handleStripeWebhook = asyncHandler(async (req, res) => {
             await invoice.save();
           }
         }
+
+        AuditLog.logAction({
+          who: 'stripe-webhook',
+          whoId: new (require('mongoose').Types.ObjectId)(),
+          role: 'System',
+          action: 'PROCESS_PAYMENT',
+          entity: 'Transaction',
+          entityId: payment._id.toString(),
+          ipAddress: '0.0.0.0',
+          outcome: 'success',
+          severity: 'medium',
+          details: { stripeEventId: event.id, paymentIntent: session.payment_intent },
+          complianceFlags: ['PCI_DSS', 'FINANCIAL_DATA']
+        }).catch(() => {});
       }
       break;
 
@@ -518,6 +578,9 @@ exports.handleStripeWebhook = asyncHandler(async (req, res) => {
     default:
       console.log(`Unhandled event type ${event.type}`);
   }
+
+  // Mark event as processed (TTL of 30 days to keep the collection manageable)
+  await ProcessedWebhookEvent.create({ eventId: event.id, type: event.type });
 
   res.json({ received: true });
 });

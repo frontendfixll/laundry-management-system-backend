@@ -8,6 +8,27 @@ const Lead = require('../models/Lead');
 const SalesUser = require('../models/SalesUser');
 const SubscriptionPromo = require('../models/SubscriptionPromo');
 const { addTenantDomain } = require('../utils/vercelDomains');
+const { sendEmailAsync } = require('../config/email');
+
+// Send non-blocking welcome email after a tenancy is created
+function sendWelcomeEmail({ ownerName, email, businessName, planName, loginUrl, isPaid }) {
+  const subject = isPaid
+    ? `Welcome to LaundryLobby — Your ${planName} account is ready`
+    : `Welcome to LaundryLobby — Start your free trial`;
+  const html = `
+    <div style="font-family:sans-serif;max-width:600px;margin:auto">
+      <h2 style="color:#1f2937">Welcome to LaundryLobby, ${ownerName}!</h2>
+      <p>Your <strong>${businessName}</strong> account has been created successfully on the <strong>${planName}</strong> plan.</p>
+      <p>You can log in using your registered email address:</p>
+      <p style="background:#f3f4f6;padding:12px;border-radius:6px">
+        <strong>Email:</strong> ${email}<br>
+        <strong>Login:</strong> <a href="${loginUrl}">${loginUrl}</a>
+      </p>
+      <p>If you have any questions, reply to this email or contact <a href="mailto:support@laundrylobby.com">support@laundrylobby.com</a>.</p>
+      <p style="color:#6b7280;font-size:12px">LaundryLobby — Laundry management made simple.</p>
+    </div>`;
+  sendEmailAsync({ to: email, subject, html }).catch(() => {});
+}
 
 // Helper: find least-loaded active sales user
 async function findAvailableSalesUser() {
@@ -426,6 +447,9 @@ const signupController = {
         console.error('Failed to notify superadmins about free signup:', notifyError);
       }
 
+      const loginUrl = `${process.env.FRONTEND_URL || 'https://tenacy.laundrylobby.com'}/${finalSlug}/auth/login`;
+      sendWelcomeEmail({ ownerName, email, businessName, planName: plan.displayName || plan.name, loginUrl, isPaid: false });
+
       res.status(201).json({
         success: true,
         message: promoCode
@@ -674,6 +698,16 @@ const signupController = {
       console.error('Failed to notify superadmins:', notifyError);
     }
 
+    const paidLoginUrl = `${process.env.FRONTEND_URL || 'https://tenacy.laundrylobby.com'}/${finalSlug}/auth/login`;
+    sendWelcomeEmail({
+      ownerName: pendingSignup.ownerName,
+      email: pendingSignup.email,
+      businessName: pendingSignup.businessName,
+      planName: plan.displayName || plan.name,
+      loginUrl: paidLoginUrl,
+      isPaid: true
+    });
+
     return {
       tenancy: {
         id: tenancy._id,
@@ -686,7 +720,7 @@ const signupController = {
         email: user.email,
         name: user.name
       },
-      loginUrl: `${process.env.FRONTEND_URL || 'https://tenacy.laundrylobby.com'}/auth/login`
+      loginUrl: paidLoginUrl
     };
   },
 

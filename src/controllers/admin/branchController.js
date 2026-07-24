@@ -119,8 +119,8 @@ class AdminBranchController {
         })
       }
 
-      // Check if branch code is unique
-      const existingBranch = await Branch.findOne({ code: req.body.code })
+      // Check if branch code is unique within this tenancy
+      const existingBranch = await Branch.findOne({ code: req.body.code, tenancy: tenancyId })
       if (existingBranch) {
         console.log('❌ Branch code already exists:', req.body.code)
         return res.status(400).json({

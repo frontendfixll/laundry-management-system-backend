@@ -606,13 +606,11 @@ const getCustomerDetails = asyncHandler(async (req, res) => {
   const { customerId } = req.params;
   const tenancyId = req.tenancyId || req.user?.tenancy;
 
-  // Verify customer has orders in this tenancy (if tenancy filter applies)
+  // Verify customer belongs to this tenancy (via orders or direct association)
   if (tenancyId) {
-    const hasOrdersInTenancy = await Order.exists({
-      customer: customerId,
-      tenancy: tenancyId
-    });
-    if (!hasOrdersInTenancy) {
+    const hasOrdersInTenancy = await Order.exists({ customer: customerId, tenancy: tenancyId });
+    const isDirectCustomer = await User.exists({ _id: customerId, tenancy: tenancyId, role: USER_ROLES.CUSTOMER });
+    if (!hasOrdersInTenancy && !isDirectCustomer) {
       return sendError(res, 'CUSTOMER_NOT_FOUND', 'Customer not found in your laundry', 404);
     }
   }
@@ -658,7 +656,7 @@ const getCustomerDetails = asyncHandler(async (req, res) => {
     .lean();
 
   // Get saved addresses
-  const addresses = await Address.find({ user: customerId })
+  const addresses = await Address.find({ userId: customerId })
     .sort({ isDefault: -1, createdAt: -1 })
     .limit(5)
     .lean();

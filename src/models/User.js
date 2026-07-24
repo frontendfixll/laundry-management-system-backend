@@ -273,7 +273,16 @@ const userSchema = new mongoose.Schema({
       type: Number,
       default: 0
     },
-    lastUpdated: Date
+    lastUpdated: Date,
+    transactions: [{
+      type:          { type: String, enum: ['credit', 'debit'], required: true },
+      amount:        { type: Number, required: true },
+      description:   String,
+      date:          { type: Date, default: Date.now },
+      paymentMethod: String,
+      transactionId: String,
+      balanceAfter:  Number
+    }]
   },
   totalOrders: {
     type: Number,

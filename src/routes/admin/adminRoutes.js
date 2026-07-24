@@ -124,7 +124,7 @@ const { getUsageStats } = require('../../middlewares/subscriptionLimits');
 router.get('/subscription/usage', getUsageStats);
 
 // Plan usage route
-const { getPlanUsage } = require('../../middlewares/planLimits');
+const { getPlanUsage, checkCustomerLimit } = require('../../middlewares/planLimits');
 router.get('/plan-usage', async (req, res) => {
   try {
     const tenancyId = req.admin?.tenancy || req.user?.tenancy;
@@ -158,7 +158,7 @@ router.put('/orders/:orderId/payment-status', updatePaymentStatus);
 router.post('/fix-delivered-payments', fixDeliveredPayments);
 
 // Customer management routes
-router.post('/customers', requirePermission('customers', 'create'), createCustomer);
+router.post('/customers', requirePermission('customers', 'create'), checkCustomerLimit, createCustomer);
 router.get('/customers', getCustomers);
 router.get('/customers/:customerId/details', getCustomerDetails);
 router.put('/customers/:customerId/toggle-status', toggleCustomerStatus);

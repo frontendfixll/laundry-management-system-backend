@@ -44,9 +44,7 @@ const validateCouponValidation = [
     .withMessage('Order value must be a positive number')
 ];
 
-// Apply authentication and tenancy injection
-router.use(protect);
-router.use(injectTenancyFromUser);
+// Auth already applied by parent adminRoutes (protectAny + injectTenancyFromUser)
 
 // Coupon routes with proper RBAC permissions
 router.get('/', 

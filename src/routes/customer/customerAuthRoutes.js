@@ -89,10 +89,17 @@ router.get('/google/callback', (req, res) => {
 router.post('/google/token-handoff', async (req, res) => {
   const { code, accessToken } = req.body;
   if (!code || !accessToken) return res.status(400).json({ error: 'Missing fields' });
+
+  // Validate code format — must be a short UUID-like string, reject anything suspicious
+  if (typeof code !== 'string' || code.length > 128 || !/^[\w-]+$/.test(code)) {
+    return res.status(400).json({ error: 'Invalid handoff code format' });
+  }
+
   try {
+    // Upsert with TTL-aware creation; OAuthHandoff model should have a TTL index on createdAt
     await OAuthHandoff.findOneAndUpdate(
       { code },
-      { code, accessToken },
+      { code, accessToken, createdAt: new Date() },
       { upsert: true, new: true, maxTimeMS: 8000 }
     );
     res.json({ ok: true });
@@ -106,6 +113,11 @@ router.post('/google/token-handoff', async (req, res) => {
 router.get('/google/token-handoff', async (req, res) => {
   const { code } = req.query;
   if (!code) return res.status(400).json({ error: 'Missing code' });
+
+  if (typeof code !== 'string' || code.length > 128 || !/^[\w-]+$/.test(code)) {
+    return res.status(400).json({ error: 'Invalid handoff code format' });
+  }
+
   try {
     const handoff = await OAuthHandoff.findOneAndDelete({ code });
     if (!handoff) return res.json({ found: false });

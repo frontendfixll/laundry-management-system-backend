@@ -187,17 +187,28 @@ app.use(cookieParser());
 // Stripe webhook route (must be before JSON parsing)
 app.use('/api/sales/upgrades/stripe-webhook', express.raw({ type: 'application/json' }));
 
-// Rate limiting (relaxed for development)
+// General API rate limiter
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 1000, // increased limit for development
-  message: 'Too many requests from this IP, please try again later.'
+  max: process.env.NODE_ENV === 'production' ? 300 : 1000,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, error: 'TOO_MANY_REQUESTS', message: 'Too many requests from this IP, please try again later.' }
 });
 
-// Temporarily disable rate limiting for debugging
-// if (process.env.NODE_ENV === 'production') {
-//   app.use('/api/', limiter);
-// }
+// Strict limiter for auth endpoints (brute-force protection)
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: process.env.NODE_ENV === 'production' ? 20 : 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, error: 'TOO_MANY_REQUESTS', message: 'Too many authentication attempts, please try again later.' }
+});
+
+app.use('/api/', limiter);
+app.use('/api/auth/', authLimiter);
+app.use('/api/customer/auth/', authLimiter);
+app.use('/api/customer-app/auth/', authLimiter);
 
 // Body parsing middleware
 app.use(express.json({ limit: '10mb' }));
@@ -219,21 +230,13 @@ if (process.env.NODE_ENV === 'development') {
 // Subdomain routing - extract tenancy from subdomain
 app.use(subdomainRouter);
 
-// Health check
+// Health check — intentionally minimal to avoid leaking env metadata to public
 app.get('/health', (req, res) => {
   res.status(200).json({
     success: true,
     message: 'Laundry Management API is running',
     timestamp: new Date().toISOString(),
-    environment: process.env.NODE_ENV,
-    version: process.env.APP_VERSION || '2.0.0',
-    platform: process.env.VERCEL ? 'vercel' : 'traditional',
-    env_check: {
-      mongodb_uri: !!process.env.MONGODB_URI,
-      jwt_secret: !!process.env.JWT_SECRET,
-      frontend_url: !!process.env.FRONTEND_URL,
-      vercel: !!process.env.VERCEL
-    }
+    version: process.env.APP_VERSION || '2.0.0'
   });
 });
 
@@ -243,18 +246,7 @@ app.get('/api/health', (req, res) => {
     success: true,
     message: 'Laundry Management API is running',
     timestamp: new Date().toISOString(),
-    environment: process.env.NODE_ENV,
-    version: process.env.APP_VERSION || '2.0.0',
-    platform: process.env.VERCEL ? 'vercel' : 'traditional',
-    env_check: {
-      mongodb_uri: !!process.env.MONGODB_URI,
-      jwt_secret: !!process.env.JWT_SECRET,
-      frontend_url: !!process.env.FRONTEND_URL,
-      vercel: !!process.env.VERCEL,
-      brevo_api_key: !!process.env.BREVO_API_KEY,
-      email_user: !!process.env.EMAIL_USER,
-      email_app_password: !!process.env.EMAIL_APP_PASSWORD
-    }
+    version: process.env.APP_VERSION || '2.0.0'
   });
 });
 
@@ -523,15 +515,7 @@ app.use('/api/customer-app/push', customerAppPushRoutes);
 const customerAppEngagementRoutes = require('./routes/customerAppEngagementRoutes');
 app.use('/api/customer-app', customerAppEngagementRoutes);
 
-// Health check endpoint
-app.get('/api/health', (req, res) => {
-  res.json({
-    success: true,
-    message: 'Backend is running',
-    timestamp: new Date().toISOString(),
-    environment: process.env.NODE_ENV || 'development'
-  });
-});
+// (duplicate /api/health removed — handled above)
 
 // Root endpoint
 app.get('/', (req, res) => {

@@ -266,6 +266,26 @@ const addBranchFilter = (query, user) => {
   return query;
 };
 
+// Return the tenancy ObjectId from request context, or null for platform-level requests.
+// Use this instead of manually reading req.tenancyId in every controller.
+const getTenancyFilter = (req) => {
+  return req.tenancyId || req.user?.tenancy?._id || req.user?.tenancy || null;
+};
+
+// Merge a tenancy filter into a Mongoose query object.
+// Throws if the request has no tenancy context and `required` is true.
+const addTenancyFilter = (query, req, { required = true, field = 'tenancy' } = {}) => {
+  const tenancyId = getTenancyFilter(req);
+  if (!tenancyId) {
+    if (required) {
+      throw Object.assign(new Error('Tenancy context is required for this operation'), { statusCode: 403 });
+    }
+    return query;
+  }
+  query[field] = tenancyId;
+  return query;
+};
+
 // Get user's branch info
 const getUserBranchInfo = async (user) => {
   if (user.role === 'branch_admin' && user.assignedBranch) {
@@ -298,5 +318,7 @@ module.exports = {
   asyncHandler,
   getBranchFilter,
   addBranchFilter,
+  getTenancyFilter,
+  addTenancyFilter,
   getUserBranchInfo
 };

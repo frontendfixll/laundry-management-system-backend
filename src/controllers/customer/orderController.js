@@ -4,6 +4,7 @@ const User = require('../../models/User');
 const Address = require('../../models/Address');
 const Branch = require('../../models/Branch');
 const Coupon = require('../../models/Coupon');
+const ServicePrice = require('../../models/ServicePrice');
 const NotificationService = require('../../services/notificationService');
 const { sendEmail, sendEmailAsync, emailTemplates } = require('../../config/email');
 const {
@@ -37,6 +38,42 @@ const createOrder = asyncHandler(async (req, res) => {
     tenancyId, // Tenancy ID for tenant-specific orders
     couponCode // Coupon code to apply
   } = req.body;
+
+  // --- Input validation ---
+  const VALID_SERVICE_TYPES = ['full_service', 'self_drop_self_pickup', 'self_drop_home_delivery', 'home_pickup_self_pickup'];
+  const VALID_PAYMENT_METHODS = ['online', 'cash', 'wallet', 'card'];
+
+  if (!Array.isArray(items) || items.length === 0) {
+    return sendError(res, 'INVALID_INPUT', 'At least one order item is required', 400);
+  }
+  if (items.length > 100) {
+    return sendError(res, 'INVALID_INPUT', 'Order cannot exceed 100 items', 400);
+  }
+  for (const item of items) {
+    if (!item.itemType || typeof item.itemType !== 'string') {
+      return sendError(res, 'INVALID_INPUT', 'Each item must have a valid itemType', 400);
+    }
+    if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 1000) {
+      return sendError(res, 'INVALID_INPUT', 'Item quantity must be an integer between 1 and 1000', 400);
+    }
+  }
+  if (!pickupDate || isNaN(Date.parse(pickupDate))) {
+    return sendError(res, 'INVALID_INPUT', 'Valid pickupDate is required', 400);
+  }
+  const parsedPickupDate = new Date(pickupDate);
+  if (parsedPickupDate < new Date(Date.now() - 5 * 60 * 1000)) {
+    return sendError(res, 'INVALID_INPUT', 'pickupDate cannot be in the past', 400);
+  }
+  if (!pickupTimeSlot || typeof pickupTimeSlot !== 'string') {
+    return sendError(res, 'INVALID_INPUT', 'pickupTimeSlot is required', 400);
+  }
+  if (!paymentMethod || !VALID_PAYMENT_METHODS.includes(paymentMethod)) {
+    return sendError(res, 'INVALID_INPUT', `paymentMethod must be one of: ${VALID_PAYMENT_METHODS.join(', ')}`, 400);
+  }
+  if (serviceType && !VALID_SERVICE_TYPES.includes(serviceType)) {
+    return sendError(res, 'INVALID_INPUT', `serviceType must be one of: ${VALID_SERVICE_TYPES.join(', ')}`, 400);
+  }
+  // --- End input validation ---
 
   const customer = await User.findById(req.user._id);
 
@@ -74,10 +111,13 @@ const createOrder = asyncHandler(async (req, res) => {
       return sendError(res, 'BRANCH_NOT_FOUND', 'Selected branch not found or inactive', 404);
     }
 
-    // If branch has serviceAreas, address pincode must match
+    // If branch has serviceAreas, address pincode must match (and be a valid 6-digit Indian pincode)
     const addrToCheck = needsPickupAddress ? pickupAddress : (needsDeliveryAddress ? deliveryAddress : null);
     if (addrToCheck && branch.serviceAreas && branch.serviceAreas.length > 0) {
       const pincode = String(addrToCheck.pincode || '').trim();
+      if (!/^\d{6}$/.test(pincode)) {
+        return sendError(res, 'INVALID_PINCODE', 'Address pincode must be a valid 6-digit number', 400);
+      }
       const serviceablePincodes = branch.serviceAreas
         .filter(sa => sa.isActive !== false)
         .map(sa => String(sa.pincode || '').trim())
@@ -112,19 +152,59 @@ const createOrder = asyncHandler(async (req, res) => {
       return sendError(res, 'AREA_NOT_SERVICEABLE', 'Service not available in your area. No branch delivers to your pincode.', 400);
     }
   } else {
-    // Self-drop with no branch selected — pick any active branch
-    branch = await Branch.findOne({ isActive: true });
+    // Self-drop with no pickup address — restrict to the customer's tenancy
+    const tenancyFilter = (tenancyId || req.tenancyId) ? { tenancy: tenancyId || req.tenancyId } : {};
+    if (!tenancyFilter.tenancy) {
+      return sendError(res, 'TENANCY_REQUIRED', 'Tenancy context is required for self-drop orders', 400);
+    }
+    branch = await Branch.findOne({ ...tenancyFilter, isActive: true });
     if (!branch) {
-      return sendError(res, 'BRANCH_NOT_FOUND', 'No active branch available', 404);
+      return sendError(res, 'BRANCH_NOT_FOUND', 'No active branch available for your tenant', 404);
     }
   }
+
+  // Load tenant-specific service prices for server-side validation/override
+  const tenancyForPricing = branch.tenancy || tenancyId || req.tenancyId;
+  let tenantPrices = [];
+  if (tenancyForPricing) {
+    tenantPrices = await ServicePrice.find({ tenancy: tenancyForPricing, isActive: true });
+  }
+
+  // Map service string -> ServicePrice schema field name.
+  // Services not listed here (wash_fold, wash_iron, premium_laundry) have no
+  // ServicePrice column and correctly fall back to the hardcoded price table.
+  const SERVICE_TO_PRICE_FIELD = {
+    'dry_clean': 'dryClean', 'DRY_CLEAN': 'dryClean', 'dry_cleaning': 'dryClean',
+    'premium_dry_clean': 'dryClean',
+    'steam_press': 'steamPress', 'STEAM_PRESS': 'steamPress',
+    'premium_steam_press': 'steamPress',
+    'starch': 'starch', 'STARCHING': 'starch', 'starching': 'starch',
+    'alteration': 'alteration'
+  };
+
+  const getTenantUnitPrice = (itemType, service) => {
+    if (!tenantPrices.length) return null;
+    const priceField = SERVICE_TO_PRICE_FIELD[service];
+    if (!priceField) return null;
+    // Normalise itemType ('mens_shirt' -> 'shirt') for garment name lookup
+    const garmentBase = itemType.replace(/^(mens?_|womens?_|kids?_|household_)/, '').replace(/_/g, ' ');
+    const record = tenantPrices.find(p => p.garment.toLowerCase() === garmentBase.toLowerCase());
+    return record && typeof record[priceField] === 'number' && record[priceField] > 0
+      ? record[priceField]
+      : null;
+  };
 
   const orderItems = [];
   let totalAmount = 0;
 
   for (const item of items) {
     const pricing = calculateItemPrice(item.itemType, item.service, item.category, isExpress);
-    const itemTotal = pricing.unitPrice * item.quantity;
+    // Use tenant-configured price when available, otherwise fall back to hardcoded table
+    const tenantBase = getTenantUnitPrice(item.itemType, item.service);
+    const unitPrice = tenantBase !== null
+      ? Math.round(tenantBase * (pricing.categoryMultiplier || 1) * (pricing.expressMultiplier || 1))
+      : pricing.unitPrice;
+    const itemTotal = unitPrice * item.quantity;
     totalAmount += itemTotal;
 
     orderItems.push({
@@ -132,11 +212,11 @@ const createOrder = asyncHandler(async (req, res) => {
       service: item.service,
       category: item.category,
       quantity: item.quantity,
-      basePrice: pricing.basePrice,
+      basePrice: tenantBase !== null ? tenantBase : pricing.basePrice,
       serviceMultiplier: pricing.serviceMultiplier,
       categoryMultiplier: pricing.categoryMultiplier,
       expressMultiplier: pricing.expressMultiplier,
-      unitPrice: pricing.unitPrice,
+      unitPrice,
       totalPrice: itemTotal,
       specialInstructions: item.specialInstructions || ''
     });
@@ -148,7 +228,7 @@ const createOrder = asyncHandler(async (req, res) => {
   if (needsDeliveryAddress || needsPickupAddress) {
     deliveryCharge = 30; // default delivery charge
     if (deliveryDetails && typeof deliveryDetails.deliveryCharge === 'number') {
-      deliveryCharge = deliveryDetails.deliveryCharge;
+      deliveryCharge = Math.max(0, Math.min(500, deliveryDetails.deliveryCharge));
     } else if (pickupAddress && branch.serviceAreas) {
       const serviceArea = branch.serviceAreas.find(area => area.pincode === pickupAddress.pincode);
       if (serviceArea) {
@@ -169,34 +249,15 @@ const createOrder = asyncHandler(async (req, res) => {
   const Discount = require('../../models/Discount');
   let automaticDiscount = 0;
   let appliedDiscounts = [];
-  const orderTenancy = tenancyId || req.tenancyId || req.user?.tenancy || branch.tenancy;
-
-  console.log('========================================');
-  console.log('CHECKING AUTOMATIC DISCOUNTS');
-  console.log('Order Tenancy:', orderTenancy);
-  console.log('Order Total Amount:', totalAmount);
-  console.log('========================================');
+  let discounts = [];
+  // Always derive tenancy from the resolved branch — never trust client-supplied body param alone
+  const orderTenancy = branch.tenancy || req.tenancyId || req.user?.tenancy;
 
   if (orderTenancy) {
-    const discounts = await Discount.find({
+    discounts = await Discount.find({
       tenancy: orderTenancy,
       isActive: true
     }).sort({ priority: -1 });
-
-    console.log(`Found ${discounts.length} active discounts for tenancy`);
-
-    console.log(`Found ${discounts.length} active discounts for tenancy`);
-
-    if (discounts.length > 0) {
-      discounts.forEach((d, i) => {
-        console.log(`  Discount ${i + 1}: ${d.name}`);
-        console.log(`    - Type: ${d.rules[0]?.type}`);
-        console.log(`    - Value: ${d.rules[0]?.value}`);
-        console.log(`    - Start: ${d.startDate}`);
-        console.log(`    - End: ${d.endDate}`);
-        console.log(`    - Is Valid: ${d.isValid()}`);
-      });
-    }
 
     const tempOrder = {
       totalAmount,
@@ -205,123 +266,82 @@ const createOrder = asyncHandler(async (req, res) => {
     };
 
     for (const discount of discounts) {
-      console.log(`\nEvaluating discount: ${discount.name}`);
-      console.log(`  - Can apply to order: ${discount.canApplyToOrder(tempOrder, req.user)}`);
-
       if (discount.canApplyToOrder(tempOrder, req.user)) {
         for (const rule of discount.rules) {
-          console.log(`  - Checking rule: ${rule.type}`);
           const ruleCheck = discount.checkRule(rule, tempOrder, req.user);
-          console.log(`  - Rule check result: ${ruleCheck}`);
 
           if (ruleCheck) {
             const discountAmount = discount.calculateDiscount(tempOrder, rule);
-            console.log(`  - Calculated discount amount: ₹${discountAmount}`);
 
             appliedDiscounts.push({
               discountId: discount._id,
               name: discount.name,
               type: rule.type,
               amount: discountAmount,
-              description: discount.description
+              description: discount.description,
+              canStackWithOtherDiscounts: !!discount.canStackWithOtherDiscounts
             });
 
             automaticDiscount += discountAmount;
 
-            console.log(`✅ Applied automatic discount: ${discount.name} - ₹${discountAmount}`);
-
-            // If discount doesn't stack with others, break
+            // If discount doesn't stack with others, stop processing rules for this discount
             if (!discount.canStackWithOtherDiscounts) {
-              console.log(`  - Discount doesn't stack, stopping here`);
               break;
             }
           }
         }
 
-        // If we found a non-stacking discount, stop checking others
-        if (appliedDiscounts.length > 0 && !appliedDiscounts[appliedDiscounts.length - 1].canStackWithOtherDiscounts) {
+        // If we applied a non-stacking discount, stop checking other discounts too
+        const lastApplied = appliedDiscounts[appliedDiscounts.length - 1];
+        if (lastApplied && !lastApplied.canStackWithOtherDiscounts) {
           break;
         }
       }
     }
   }
 
-  console.log(`\nTotal automatic discount: ₹${automaticDiscount}`);
-  console.log(`Applied discounts count: ${appliedDiscounts.length}`);
-  console.log('========================================\n');
-
   // Apply campaign benefits
   let campaignDiscount = 0;
   let appliedCampaign = null;
 
-  console.log('========================================');
-  console.log('CHECKING CAMPAIGNS');
-  console.log('Order Tenancy:', orderTenancy);
-  console.log('========================================');
-
   if (orderTenancy) {
     try {
       const Campaign = require('../../models/Campaign');
-
-      // Find active campaigns for this tenancy
       const activeCampaigns = await Campaign.findActiveCampaigns(orderTenancy, 'ORDER_CHECKOUT');
 
-      console.log(`Found ${activeCampaigns.length} active campaigns`);
-
       if (activeCampaigns.length > 0) {
-        // Get user data for eligibility
         const userWithStats = await User.findById(req.user._id).select('orderCount totalSpent createdAt');
 
-        // Find first eligible campaign
         for (const campaign of activeCampaigns) {
-          console.log(`\nEvaluating campaign: ${campaign.name}`);
-
-          // Check if user is eligible
           const isEligible = campaign.isUserEligible(userWithStats, { total: totalAmount });
-          console.log(`  - Is eligible: ${isEligible}`);
+          if (!isEligible) continue;
 
-          if (isEligible) {
-            // Check if campaign can stack with automatic discounts
-            let canApplyCampaign = true;
-            if (appliedDiscounts.length > 0 && !campaign.stacking.allowStackingWithDiscounts) {
-              canApplyCampaign = false;
-              console.log('  - Cannot stack with discounts');
-              continue;
-            }
+          if (appliedDiscounts.length > 0 && !campaign.stacking.allowStackingWithDiscounts) {
+            continue;
+          }
 
-            if (canApplyCampaign) {
-              // Calculate campaign benefit
-              const benefit = campaign.calculateBenefit({ total: totalAmount });
-
-              if (benefit > 0) {
-                appliedCampaign = {
-                  campaignId: campaign._id,
-                  name: campaign.name,
-                  description: campaign.description,
-                  benefit: benefit,
-                  stacking: campaign.stacking,
-                  promotions: campaign.promotions.map(p => ({
-                    type: p.type,
-                    promotionId: p.promotionId
-                  }))
-                };
-
-                campaignDiscount = benefit;
-                console.log(`✅ Applied campaign: ${campaign.name} - ₹${campaignDiscount}`);
-                break; // Use first eligible campaign
-              }
-            }
+          const benefit = campaign.calculateBenefit({ total: totalAmount });
+          if (benefit > 0) {
+            appliedCampaign = {
+              campaignId: campaign._id,
+              name: campaign.name,
+              description: campaign.description,
+              benefit: benefit,
+              stacking: campaign.stacking,
+              promotions: campaign.promotions.map(p => ({
+                type: p.type,
+                promotionId: p.promotionId
+              }))
+            };
+            campaignDiscount = benefit;
+            break;
           }
         }
       }
     } catch (error) {
-      console.error('Campaign evaluation error:', error);
-      // Don't fail order if campaign evaluation fails
+      console.error('[Order] Campaign evaluation error:', error.message);
     }
   }
-
-  console.log(`\nTotal campaign discount: ₹${campaignDiscount}`);
-  console.log('========================================\n');
 
   // Apply coupon discount if provided
   let couponDiscount = 0;
@@ -353,20 +373,19 @@ const createOrder = asyncHandler(async (req, res) => {
           });
           if (hasNonStackingDiscount) {
             canApplyCoupon = false;
-            console.log('⚠️ Coupon cannot be applied - automatic discount does not allow stacking');
+            // coupon blocked by non-stacking discount
           }
         }
 
         // Check if coupon can stack with campaign
         if (appliedCampaign && !appliedCampaign.stacking?.allowStackingWithCoupons) {
           canApplyCoupon = false;
-          console.log('⚠️ Coupon cannot be applied - campaign does not allow stacking');
+          // coupon blocked by campaign stacking rule
         }
 
         if (isEligible && canApplyCoupon) {
           couponDiscount = coupon.calculateDiscount(totalAmount);
           appliedCoupon = coupon;
-          console.log(`✅ Applied coupon: ${coupon.code} - ₹${couponDiscount}`);
         }
       }
     }
@@ -392,27 +411,18 @@ const createOrder = asyncHandler(async (req, res) => {
     pricing.couponDiscount = Math.round(couponDiscount);
   }
 
-  // Generate shorter order number: ORD + YYMMDD + 3-digit daily counter
+  // Generate order number: ORD + YYMMDD + 4-digit atomic counter (race-condition-safe)
   const today = new Date();
   const year = today.getFullYear().toString().slice(-2);
   const month = (today.getMonth() + 1).toString().padStart(2, '0');
   const day = today.getDate().toString().padStart(2, '0');
   const dateStr = year + month + day;
 
-  // Get today's order count for this tenancy
-  const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  const todayEnd = new Date(todayStart);
-  todayEnd.setDate(todayEnd.getDate() + 1);
+  const DailyCounter = require('../../models/DailyCounter');
+  const counterKey = `ORD_${dateStr}_${orderTenancy}`;
+  const seq = await DailyCounter.nextSeq(counterKey);
 
-  const todayCount = await Order.countDocuments({
-    tenancy: orderTenancy,
-    createdAt: {
-      $gte: todayStart,
-      $lt: todayEnd
-    }
-  });
-
-  const orderNumber = `ORD${dateStr}${String(todayCount + 1).padStart(3, '0')}`;
+  const orderNumber = `ORD${dateStr}${String(seq).padStart(4, '0')}`;
 
   // Create order
   const order = await Order.create({
@@ -462,14 +472,23 @@ const createOrder = asyncHandler(async (req, res) => {
     }]
   });
 
-  // Create order items
+  // Create order items — on failure, clean up the order and any partial items
   const createdItems = [];
-  for (const itemData of orderItems) {
-    const orderItem = await OrderItem.create({
-      order: order._id,
-      ...itemData
-    });
-    createdItems.push(orderItem);
+  try {
+    for (const itemData of orderItems) {
+      const orderItem = await OrderItem.create({
+        order: order._id,
+        ...itemData
+      });
+      createdItems.push(orderItem);
+    }
+  } catch (itemErr) {
+    // Rollback: delete partial items and the order itself to prevent orphaned records
+    if (createdItems.length > 0) {
+      await OrderItem.deleteMany({ _id: { $in: createdItems.map(i => i._id) } });
+    }
+    await Order.deleteOne({ _id: order._id });
+    throw itemErr; // re-throw so asyncHandler returns 500
   }
 
   // Update order with item references
@@ -489,7 +508,6 @@ const createOrder = asyncHandler(async (req, res) => {
         const discount = await Discount.findById(appliedDiscount.discountId);
         if (discount) {
           await discount.recordUsage(order, appliedDiscount.amount);
-          console.log(`✅ Recorded discount usage: ${discount.name} - ₹${appliedDiscount.amount}`);
         }
       } catch (error) {
         console.error('Error recording discount usage:', error);
@@ -514,20 +532,23 @@ const createOrder = asyncHandler(async (req, res) => {
         }).then(users => users.length);
 
         await campaign.save();
-        console.log(`✅ Recorded campaign usage: ${campaign.name} - ₹${campaignDiscount}`);
       }
     } catch (error) {
       console.error('Error recording campaign usage:', error);
     }
   }
 
-  // Update customer stats
-  customer.totalOrders += 1;
+  // Update customer stats — use atomic $inc to avoid race conditions and undefined field issues
+  await User.updateOne(
+    { _id: customer._id },
+    {
+      $inc: {
+        totalOrders: 1,
+        rewardPoints: customer.isVIP ? Math.floor(pricing.total / 100) : 0
+      }
+    }
+  );
   const pointsEarned = customer.isVIP ? Math.floor(pricing.total / 100) : 0;
-  if (pointsEarned > 0) {
-    customer.rewardPoints += pointsEarned;
-  }
-  await customer.save();
 
   // Notify customer about reward points earned
   if (pointsEarned > 0) {
@@ -548,12 +569,11 @@ const createOrder = asyncHandler(async (req, res) => {
   try {
     await NotificationService.notifyOrderPlaced(req.user._id, order, orderTenancy);
 
-    // Trigger Automation Rules
+    // Trigger Automation Rules — fire-and-forget so response isn't delayed
     const automationTriggers = require('../../services/automationTriggers');
     const context = automationTriggers.createContext(req);
-    // Don't await this to avoid delaying response
     automationTriggers.triggerOrderPlaced(populatedOrder, context).catch(err =>
-      console.error('Failed to trigger automation:', err)
+      console.error('[Automation] triggerOrderPlaced failed for order', order.orderNumber, ':', err.message)
     );
   } catch (error) {
     console.log('Failed to create notification/automation:', error.message);
@@ -573,7 +593,6 @@ const createOrder = asyncHandler(async (req, res) => {
     for (const admin of admins) {
       await NotificationService.notifyAdminNewOrder(admin._id, populatedOrder, orderTenancy);
     }
-    console.log(`📢 Notified ${admins.length} admin(s) about new order`);
   } catch (error) {
     console.log('Failed to notify admins:', error.message);
   }
@@ -583,16 +602,15 @@ const createOrder = asyncHandler(async (req, res) => {
     try {
       const User = require('../../models/User');
       const branchAdmins = await User.find({
-        tenancy: tenancyId,
+        tenancy: orderTenancy,
         role: 'branch_admin',
         assignedBranch: order.branch,
         isActive: true
       }).select('_id');
 
       for (const branchAdmin of branchAdmins) {
-        await NotificationService.notifyBranchAdminNewOrder(branchAdmin._id, populatedOrder, tenancyId);
+        await NotificationService.notifyBranchAdminNewOrder(branchAdmin._id, populatedOrder, orderTenancy);
       }
-      console.log(`📢 Notified ${branchAdmins.length} branch admin(s) about new order`);
     } catch (error) {
       console.log('Failed to notify branch admins:', error.message);
     }
@@ -616,7 +634,6 @@ const createOrder = asyncHandler(async (req, res) => {
         link: `/tenancies/${orderTenancy}`
       }
     });
-    console.log('📢 Notified SuperAdmins about new order');
   } catch (error) {
     console.log('Failed to notify superadmins:', error.message);
   }
@@ -626,7 +643,6 @@ const createOrder = asyncHandler(async (req, res) => {
     const emailOptions = emailTemplates.orderConfirmation(populatedOrder, customer, createdItems);
     // Fire-and-forget: User doesn't wait for email
     sendEmailAsync(emailOptions);
-    console.log('📧 Order confirmation email queued for:', customer.email);
   } catch (error) {
     console.log('⚠️ Email queuing error:', error.message);
   }

@@ -1,6 +1,7 @@
 const Ticket = require('../../models/Ticket');
 const Order = require('../../models/Order');
 const User = require('../../models/User');
+const SuperAdmin = require('../../models/SuperAdmin');
 const {
   sendSuccess,
   sendError,
@@ -363,7 +364,7 @@ const escalateTicket = asyncHandler(async (req, res) => {
   // Notify SuperAdmins about escalation
   try {
     const NotificationService = require('../../services/notificationService');
-    const superAdmins = await User.find({ role: 'superadmin', isActive: true }).select('_id');
+    const superAdmins = await SuperAdmin.find({ isActive: true }).select('_id');
     for (const superAdmin of superAdmins) {
       await NotificationService.notifySuperAdminTicketEscalated(superAdmin._id, ticket);
     }
@@ -465,7 +466,7 @@ const getCustomers = asyncHandler(async (req, res) => {
           $group: {
             _id: null,
             totalOrders: { $sum: 1 },
-            totalSpent: { $sum: '$totalAmount' },
+            totalSpent: { $sum: { $ifNull: ['$pricing.total', 0] } },
             lastOrderDate: { $max: '$createdAt' }
           }
         }

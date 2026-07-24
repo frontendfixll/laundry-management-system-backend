@@ -77,9 +77,7 @@ const applyDiscountsValidation = [
     .withMessage('Valid user ID is required')
 ];
 
-// Apply authentication and tenancy injection
-router.use(protect);
-router.use(injectTenancyFromUser);
+// Auth already applied by parent adminRoutes (protectAny + injectTenancyFromUser)
 
 // Routes
 router.get('/stats', getDiscountStats);

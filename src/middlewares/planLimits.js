@@ -30,44 +30,17 @@ const checkOrderLimit = async (req, res, next) => {
       });
     }
 
-    // Check subscription status - but be more lenient
     if (!tenancy.isSubscriptionActive()) {
-      // Instead of blocking, let's try to auto-fix the subscription
-      console.log(`⚠️  Tenancy ${tenancy.name} has inactive subscription, attempting to fix...`);
-      
-      // Auto-fix: Set to trial status with 30 days
-      const trialEndDate = new Date();
-      trialEndDate.setDate(trialEndDate.getDate() + 30);
-      
-      tenancy.subscription = {
-        status: 'trial',
-        plan: 'basic',
-        trialEndsAt: trialEndDate,
-        features: {
-          maxOrders: 1000,
-          maxStaff: 10,
-          maxBranches: 3,
-          maxCustomers: 1000,
-          analytics: true,
-          notifications: true,
-          multiLocation: true,
-          customBranding: false,
-          apiAccess: false,
-          prioritySupport: false
-        }
-      };
-      
-      try {
-        await tenancy.save();
-        console.log(`✅ Auto-fixed subscription for tenancy ${tenancy.name}`);
-      } catch (saveError) {
-        console.error('❌ Failed to auto-fix subscription:', saveError);
-        // If we can't fix it, allow the order anyway (temporary)
-        console.log('⚠️  Allowing order despite subscription issue (temporary fix)');
-      }
+      return res.status(403).json({
+        success: false,
+        error: 'SUBSCRIPTION_EXPIRED',
+        message: 'Your subscription has expired. Please renew your plan to create orders.'
+      });
     }
 
-    const maxOrders = tenancy.subscription?.features?.maxOrders || 1000; // Increased default
+    // Support both camelCase (maxOrders) and snake_case (max_orders) key variants
+    const features = tenancy.subscription?.features || {};
+    const maxOrders = features.maxOrders ?? features.max_orders ?? 500;
     
     // -1 means unlimited
     if (maxOrders === -1) {
@@ -254,8 +227,17 @@ const checkCustomerLimit = async (req, res, next) => {
       });
     }
 
-    const maxCustomers = tenancy.subscription?.features?.maxCustomers || 500;
-    
+    if (!tenancy.isSubscriptionActive()) {
+      return res.status(403).json({
+        success: false,
+        error: 'SUBSCRIPTION_EXPIRED',
+        message: 'Your subscription has expired. Please renew your plan to add customers.'
+      });
+    }
+
+    const features = tenancy.subscription?.features || {};
+    const maxCustomers = features.maxCustomers ?? features.max_customers ?? 500;
+
     // -1 means unlimited
     if (maxCustomers === -1) {
       return next();

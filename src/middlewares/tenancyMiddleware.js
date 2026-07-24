@@ -80,7 +80,7 @@ const injectTenancyFromUser = async (req, res, next) => {
     // If user is authenticated and has tenancy (admin/staff users)
     if (req.user && req.user.tenancy) {
       const tenancy = await Tenancy.findById(req.user.tenancy);
-      if (tenancy && tenancy.status === 'active') {
+      if (tenancy && (tenancy.status === 'active' || tenancy.status === 'trial')) {
         req.tenancy = tenancy;
         req.tenancyId = tenancy._id;
       }

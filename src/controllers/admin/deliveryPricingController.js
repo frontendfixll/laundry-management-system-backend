@@ -28,7 +28,7 @@ const updateDeliveryPricing = asyncHandler(async (req, res) => {
   // Validate at least one field is provided
   if (baseDistance === undefined && perKmRate === undefined && maxDistance === undefined && 
       minimumCharge === undefined && expressMultiplier === undefined && fallbackFlatRate === undefined) {
-    return sendError(res, 'At least one pricing parameter is required', 400);
+    return sendError(res, 'MISSING_PARAM', 'At least one pricing parameter is required', 400);
   }
 
   const updatedSetting = await Settings.updateDeliveryPricing(
@@ -52,18 +52,18 @@ const updateBranchCoordinates = asyncHandler(async (req, res) => {
 
   // Validate coordinates
   if (latitude === undefined || longitude === undefined) {
-    return sendError(res, 'Latitude and longitude are required', 400);
+    return sendError(res, 'MISSING_PARAM', 'Latitude and longitude are required', 400);
   }
 
   const lat = parseFloat(latitude);
   const lng = parseFloat(longitude);
 
   if (isNaN(lat) || lat < -90 || lat > 90) {
-    return sendError(res, 'Latitude must be between -90 and 90', 400);
+    return sendError(res, 'INVALID_PARAM', 'Latitude must be between -90 and 90', 400);
   }
 
   if (isNaN(lng) || lng < -180 || lng > 180) {
-    return sendError(res, 'Longitude must be between -180 and 180', 400);
+    return sendError(res, 'INVALID_PARAM', 'Longitude must be between -180 and 180', 400);
   }
 
   const updateData = {
@@ -90,7 +90,7 @@ const updateBranchCoordinates = asyncHandler(async (req, res) => {
   );
 
   if (!branch) {
-    return sendError(res, 'Branch not found', 404);
+    return sendError(res, 'NOT_FOUND', 'Branch not found', 404);
   }
 
   sendSuccess(res, {
@@ -119,7 +119,7 @@ const getBranchCoordinates = asyncHandler(async (req, res) => {
     .select('name code coordinates serviceableRadius address');
 
   if (!branch) {
-    return sendError(res, 'Branch not found', 404);
+    return sendError(res, 'NOT_FOUND', 'Branch not found', 404);
   }
 
   sendSuccess(res, {
@@ -210,7 +210,7 @@ const updateBranchDeliveryPricing = asyncHandler(async (req, res) => {
   );
 
   if (!branch) {
-    return sendError(res, 'Branch not found', 404);
+    return sendError(res, 'NOT_FOUND', 'Branch not found', 404);
   }
 
   sendSuccess(res, {

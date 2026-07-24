@@ -293,7 +293,7 @@ referralSchema.methods.recordConversion = async function(order) {
   this.status = 'completed';
   this.completedAt = new Date();
   this.firstOrderId = order._id;
-  this.firstOrderValue = order.totalAmount;
+  this.firstOrderValue = order.pricing?.total;
   
   // Update program stats
   const program = await mongoose.model('ReferralProgram').findById(this.program);
@@ -365,7 +365,7 @@ referralSchema.methods.giveReward = async function(recipientType, reward) {
         startDate: new Date(),
         endDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 days
         isActive: true,
-        applicableUsers: [recipient._id]
+        userUsage: [{ user: recipient._id, count: 0 }]
       });
       await coupon.save();
       transactionId = coupon._id.toString();

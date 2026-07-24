@@ -117,9 +117,7 @@ const redeemPointsValidation = [
     .withMessage('Redemption value must be a positive number')
 ];
 
-// Apply authentication and tenancy injection
-router.use(protect);
-router.use(injectTenancyFromUser);
+// Auth already applied by parent adminRoutes (protectAny + injectTenancyFromUser)
 
 // Program routes
 router.get('/programs/stats', getLoyaltyStats);

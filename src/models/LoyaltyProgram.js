@@ -424,7 +424,7 @@ loyaltyProgramSchema.methods.calculatePunchesForOrder = function(order) {
     case 'per_order':
       return 1;
     case 'per_dollar':
-      return Math.floor(order.totalAmount / dollarsPerPunch);
+      return Math.floor((order.pricing?.total ?? 0) / dollarsPerPunch);
     case 'per_item':
       return Math.floor(order.items.length / itemsPerPunch);
     default:
@@ -448,8 +448,8 @@ loyaltyMemberSchema.methods.addPoints = async function(points, source, order = n
     points: points,
     description: `Points earned from ${source}`,
     earningSource: source,
-    orderValue: order?.totalAmount,
-    expiresAt: this.calculatePointsExpiry()
+    orderValue: order?.pricing?.total,
+    expiresAt: await this.calculatePointsExpiry()
   });
   
   await this.save();
@@ -524,7 +524,7 @@ loyaltyMemberSchema.methods.givePunchCardReward = async function(reward) {
         startDate: new Date(),
         endDate: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000), // 90 days
         isActive: true,
-        applicableUsers: [user._id],
+        userUsage: [{ user: user._id, count: 0 }],
         applicableServices: reward.serviceId ? [reward.serviceId] : []
       });
       break;
@@ -565,15 +565,14 @@ loyaltyMemberSchema.methods.checkTierUpgrade = async function() {
   }
 };
 
-loyaltyMemberSchema.methods.calculatePointsExpiry = function() {
-  const program = mongoose.model('LoyaltyProgram').findById(this.program);
-  if (!program || !program.pointsConfig.pointsExpiry) return null;
-  
+loyaltyMemberSchema.methods.calculatePointsExpiry = async function() {
+  const program = await mongoose.model('LoyaltyProgram').findById(this.program);
+  if (!program || !program.pointsConfig?.pointsExpiry) return null;
   return new Date(Date.now() + program.pointsConfig.pointsExpiry * 24 * 60 * 60 * 1000);
 };
 
 loyaltyMemberSchema.methods.updateActivity = async function(order) {
-  this.totalSpent += order.totalAmount;
+  this.totalSpent += order.pricing?.total ?? 0;
   this.totalOrders += 1;
   this.lastActivity = new Date();
   

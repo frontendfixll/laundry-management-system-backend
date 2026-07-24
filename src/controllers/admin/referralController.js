@@ -292,11 +292,8 @@ const createReferral = async (req, res) => {
     }
     
     // Validate user
-    const user = await User.findOne({
-      _id: userId,
-      tenancy: tenancyId
-    });
-    
+    const user = await User.findOne({ _id: userId, role: 'customer' });
+
     if (!user) {
       return res.status(404).json({
         success: false,
@@ -379,7 +376,7 @@ const processReferral = async (req, res) => {
     }
     
     // Check minimum order value
-    if (order.totalAmount < referral.program.minOrderValue) {
+    if ((order.pricing?.total ?? 0) < referral.program.minOrderValue) {
       return res.status(400).json({
         success: false,
         message: `Order value must be at least $${referral.program.minOrderValue} for referral reward`

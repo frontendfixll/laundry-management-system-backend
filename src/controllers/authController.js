@@ -230,8 +230,6 @@ const login = async (req, res) => {
   try {
     const { email, password, tenantSlug } = req.body;
 
-    console.log(`🔐 Login attempt for: ${email}`);
-
     const user = await User.findOne({ email })
       .select('+password')
       .populate('tenancy', 'name slug subdomain branding subscription status');
@@ -277,6 +275,15 @@ const login = async (req, res) => {
       });
     }
 
+    // Email verification is required for admin/branch_admin/staff before they can log in
+    if (['admin', 'branch_admin', 'staff'].includes(user.role) && !user.isEmailVerified) {
+      return res.status(403).json({
+        success: false,
+        message: 'Please verify your email address before logging in. Check your inbox for the verification link.',
+        code: 'EMAIL_NOT_VERIFIED'
+      });
+    }
+
     // TENANCY: Customers must login from a valid tenant page
     if (user.role === 'customer') {
       if (!tenantSlug || !tenantSlug.trim()) {
@@ -300,19 +307,11 @@ const login = async (req, res) => {
       }
       if (user.tenancy) {
         if (user.tenancy._id.toString() !== tenancy._id.toString()) {
-          // Demo customer: allow login from any tenant and re-associate (for testing/demo on localhost + production)
-          const isDemoCustomer = email && String(email).toLowerCase() === 'testcustomer@demo.com';
-          if (isDemoCustomer) {
-            user.tenancy = tenancy._id;
-            await user.save({ validateBeforeSave: false });
-            user.tenancy = tenancy; // Keep full object for response
-          } else {
-            return res.status(403).json({
-              success: false,
-              message: 'This account is associated with a different laundry. Please login from that laundry\'s page.',
-              code: 'TENANCY_MISMATCH'
-            });
-          }
+          return res.status(403).json({
+            success: false,
+            message: 'This account is associated with a different laundry. Please login from that laundry\'s page.',
+            code: 'TENANCY_MISMATCH'
+          });
         }
       } else {
         // First-time: associate customer with tenant
@@ -343,23 +342,18 @@ const login = async (req, res) => {
       if (req.tenancy && req.tenancyId) {
         // User is accessing via subdomain - ensure they belong to this tenancy
         if (user.tenancy._id.toString() !== req.tenancyId.toString()) {
-          console.log(`🚨 TENANCY ISOLATION VIOLATION: User ${user.email} (tenancy: ${user.tenancy.name}) tried to access ${req.tenancy.name} via subdomain`);
+          console.warn(`TENANCY_ISOLATION_VIOLATION: user=${user._id} role=${user.role} attempted cross-tenancy access`);
           return res.status(403).json({
             success: false,
             message: 'Access denied. You do not have permission to access this laundry portal.',
             code: 'TENANCY_MISMATCH'
           });
         }
-        console.log(`✅ TENANCY VALIDATION: User ${user.email} accessing correct tenancy: ${req.tenancy.name}`);
       }
     }
 
-    try {
-      user.lastLogin = new Date();
-      user.save({ validateBeforeSave: false }); // non-blocking
-    } catch (error) {
-      console.log('LastLogin update failed, but login continues:', error.message);
-    }
+    user.lastLogin = new Date();
+    user.save({ validateBeforeSave: false }).catch(() => {}); // intentionally non-blocking
 
     const accessToken = generateAccessToken(
       user._id,
@@ -370,9 +364,6 @@ const login = async (req, res) => {
     );
 
     setAuthCookie(res, accessToken);
-
-    console.log(`✅ Login successful for ${user.email} (${user.role})`);
-    console.log(`🏢 Tenancy: ${user.tenancy?.name || 'None'}`);
 
     return res.status(200).json({
       success: true,
@@ -458,13 +449,6 @@ const getProfile = async (req, res) => {
         };
       }
     }
-
-    console.log(`🔍 Profile request for user ${user.email}:`, {
-      role: user.role,
-      permissionModules: Object.keys(user.permissions || {}),
-      featureCount: Object.keys(features).length,
-      tenancyId: user.tenancy?._id
-    });
 
     res.status(200).json({
       success: true,

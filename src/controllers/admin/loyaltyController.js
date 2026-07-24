@@ -400,10 +400,7 @@ const enrollUser = async (req, res) => {
     }
     
     // Validate user
-    const user = await User.findOne({
-      _id: userId,
-      tenancy: tenancyId
-    });
+    const user = await User.findOne({ _id: userId, role: 'customer' });
     
     if (!user) {
       return res.status(404).json({

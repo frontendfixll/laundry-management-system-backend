@@ -619,9 +619,10 @@ const addInventoryItem = asyncHandler(async (req, res) => {
     });
   }
 
+  const isNewItem = item.isNew;
   await item.save();
 
-  sendSuccess(res, { item }, item.isNew ? 'Inventory item added' : 'Inventory item updated');
+  sendSuccess(res, { item }, isNewItem ? 'Inventory item added' : 'Inventory item updated', isNewItem ? 201 : 200);
 });
 
 // @desc    Update inventory stock
