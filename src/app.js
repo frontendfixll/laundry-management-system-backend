@@ -311,6 +311,7 @@ app.use('/api/addresses', addressRoutes);
 app.use('/api/stats', statsRoutes);
 app.use('/api/services', servicesRoutes);
 app.use('/api/customer/auth', customerAuthRoutes); // public — must be before customerRoutes
+app.use('/api/customer/banners', customerBannerRoutes); // public — must be before customerRoutes (which has blanket protect)
 app.use('/api/customer', customerRoutes);
 app.use('/api/admin', adminRoutes);
 
@@ -371,7 +372,6 @@ app.use('/api/admin/banners', adminBannerRoutes);
 app.use('/api/admin/branch-admins', branchAdminRoutes);
 app.use('/api/admin/support', adminSupportRoutes);
 app.use('/api/superadmin/banners', superAdminBannerRoutes);
-app.use('/api/customer/banners', customerBannerRoutes);
 app.use('/api/superadmin/services', adminServiceRoutes);
 app.use('/api/superadmin/branch-services', branchServiceRoutes);
 app.use('/api/superadmin/sales-users', superAdminSalesRoutes);
