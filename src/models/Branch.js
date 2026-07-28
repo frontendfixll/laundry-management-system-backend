@@ -294,6 +294,8 @@ branchSchema.index({ isActive: 1 });
 branchSchema.index({ location: '2dsphere' });
 // Compound index for filtering visible+active branches in marketplace
 branchSchema.index({ marketplaceVisible: 1, isActive: 1, status: 1 });
+branchSchema.index({ tenancy: 1, isActive: 1 });
+branchSchema.index({ tenancy: 1, status: 1 });
 
 // Keep GeoJSON location in sync with coordinates.latitude/longitude
 // Source of truth stays coordinates.* (existing admin UI writes there); location is derived

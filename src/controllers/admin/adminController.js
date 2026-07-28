@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Order = require('../../models/Order');
 const User = require('../../models/User');
 const Branch = require('../../models/Branch');
@@ -45,44 +46,36 @@ const getDashboard = asyncHandler(async (req, res) => {
     baseQuery = addBranchFilter(baseQuery, req.user);
   }
 
-  // Get only actual customer IDs (exclude admins, staff, etc.)
-  const actualCustomerIds = await User.find({ role: USER_ROLES.CUSTOMER }).distinct('_id');
+  // Use tenancy-scoped customer lookup (uses {tenancy,role} index — no global scan)
+  const actualCustomerIds = tenancyId
+    ? await User.find({ tenancy: tenancyId, role: USER_ROLES.CUSTOMER }).distinct('_id')
+    : await User.find({ role: USER_ROLES.CUSTOMER }).distinct('_id');
 
-  // For customer counts, we need to count customers who have orders in this tenancy/branch
+  // Count customers in parallel (both queries are independent)
   let totalCustomers = 0;
   let activeCustomers = 0;
-
   if (tenancyId) {
-    // Get customer IDs from orders in this tenancy (and branch for branch_admin)
-    // BUT only count orders from actual customers (not admins)
-    const customerQuery = isBranchAdmin 
-      ? { tenancy: tenancyId, branch: req.user.assignedBranch, customer: { $in: actualCustomerIds } } 
-      : { tenancy: tenancyId, customer: { $in: actualCustomerIds } };
-    const customerIds = await Order.distinct('customer', customerQuery);
-    totalCustomers = customerIds.length;
-    activeCustomers = await User.countDocuments({
-      _id: { $in: customerIds },
-      role: USER_ROLES.CUSTOMER,
-      isActive: true
-    });
+    [totalCustomers, activeCustomers] = await Promise.all([
+      User.countDocuments({ tenancy: tenancyId, role: USER_ROLES.CUSTOMER }),
+      User.countDocuments({ tenancy: tenancyId, role: USER_ROLES.CUSTOMER, isActive: true })
+    ]);
   } else {
-    totalCustomers = await User.countDocuments({ role: USER_ROLES.CUSTOMER });
-    activeCustomers = await User.countDocuments({ role: USER_ROLES.CUSTOMER, isActive: true });
+    [totalCustomers, activeCustomers] = await Promise.all([
+      User.countDocuments({ role: USER_ROLES.CUSTOMER }),
+      User.countDocuments({ role: USER_ROLES.CUSTOMER, isActive: true })
+    ]);
   }
 
   // Build queries with branch filter for branch_admin
-  // AND exclude orders from non-customers (admins who placed test orders)
   const buildQuery = (additionalFilters = {}) => {
     let query = addTenancyFilter(additionalFilters, tenancyId);
     if (isBranchAdmin) {
       query = addBranchFilter(query, req.user);
     }
-    // Only count orders from actual customers
     query.customer = { $in: actualCustomerIds };
     return query;
   };
 
-  // Update base query to exclude admin orders
   baseQuery.customer = { $in: actualCustomerIds };
 
   // Get dashboard metrics
@@ -113,23 +106,19 @@ const getDashboard = asyncHandler(async (req, res) => {
       : User.countDocuments({ tenancy: tenancyId, role: 'staff', isActive: true })
   ]);
 
-  // Get recent orders (only from actual customers)
-  const recentOrders = await Order.find(baseQuery)
-    .populate('customer', 'name phone isVIP')
-    .populate('branch', 'name code')
-    .sort({ createdAt: -1 })
-    .limit(10)
-    .select('orderNumber status pricing.total createdAt isExpress items');
-
-  // Get order status distribution (only from actual customers)
-  const statusDistribution = await Order.aggregate([
-    { $match: baseQuery },
-    {
-      $group: {
-        _id: '$status',
-        count: { $sum: 1 }
-      }
-    }
+  // Run recentOrders + statusDistribution in parallel
+  const [recentOrders, statusDistribution] = await Promise.all([
+    Order.find(baseQuery)
+      .populate('customer', 'name phone isVIP')
+      .populate('branch', 'name code')
+      .sort({ createdAt: -1 })
+      .limit(10)
+      .select('orderNumber status pricing.total createdAt isExpress items')
+      .lean(),
+    Order.aggregate([
+      { $match: baseQuery },
+      { $group: { _id: '$status', count: { $sum: 1 } } }
+    ])
   ]);
 
   const dashboardData = {
@@ -466,26 +455,37 @@ const getCustomers = asyncHandler(async (req, res) => {
     .skip(skip)
     .limit(limitNum);
 
-  // Get order counts for each customer (filtered by tenancy)
-  const orderQuery = req.tenancyId ? { tenancy: req.tenancyId } : {};
+  // Get order stats for all customers in a single aggregate (avoids N+1 queries)
+  const customerIds = customers.map(c => c._id);
+  const orderMatchBase = req.tenancyId
+    ? { tenancy: new mongoose.Types.ObjectId(req.tenancyId), customer: { $in: customerIds } }
+    : { customer: { $in: customerIds } };
 
-  const customersWithStats = await Promise.all(
-    customers.map(async (customer) => {
-      const orderCount = await Order.countDocuments({ ...orderQuery, customer: customer._id });
-      const totalSpent = await Order.aggregate([
-        { $match: { ...orderQuery, customer: customer._id, status: ORDER_STATUS.DELIVERED } },
-        { $group: { _id: null, total: { $sum: '$pricing.total' } } }
-      ]);
-
-      return {
-        ...customer.toObject(),
-        stats: {
-          totalOrders: orderCount,
-          totalSpent: totalSpent[0]?.total || 0
+  const statsAgg = await Order.aggregate([
+    { $match: orderMatchBase },
+    {
+      $group: {
+        _id: '$customer',
+        orderCount: { $sum: 1 },
+        totalSpent: {
+          $sum: {
+            $cond: [{ $eq: ['$status', ORDER_STATUS.DELIVERED] }, '$pricing.total', 0]
+          }
         }
-      };
-    })
-  );
+      }
+    }
+  ]);
+
+  const statsMap = {};
+  statsAgg.forEach(s => { statsMap[s._id.toString()] = s; });
+
+  const customersWithStats = customers.map(customer => ({
+    ...customer.toObject(),
+    stats: {
+      totalOrders: statsMap[customer._id.toString()]?.orderCount || 0,
+      totalSpent: statsMap[customer._id.toString()]?.totalSpent || 0
+    }
+  }));
 
   // Calculate additional stats
   const now = new Date();

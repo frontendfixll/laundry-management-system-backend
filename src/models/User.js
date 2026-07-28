@@ -347,6 +347,8 @@ userSchema.index({ email: 1 }, { unique: true }); // Keep email globally unique
 userSchema.index({ phone: 1 }); // Non-unique index for performance
 userSchema.index({ role: 1 });
 userSchema.index({ tenancy: 1 }); // Index for tenant-based queries
+userSchema.index({ tenancy: 1, role: 1 });
+userSchema.index({ tenancy: 1, role: 1, isActive: 1 });
 
 // Hash password before saving
 userSchema.pre('save', async function (next) {

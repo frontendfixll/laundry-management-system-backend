@@ -420,7 +420,10 @@ const login = async (req, res) => {
 
 const getProfile = async (req, res) => {
   try {
-    const user = await User.findById(req.user._id).populate('tenancy');
+    // Single query: get user without full tenancy populate, then fetch tenancy in parallel
+    const user = await User.findById(req.user._id)
+      .select('-password -passwordResetToken -passwordResetExpires -emailVerificationToken -emailVerificationExpires -pushTokens -sessions')
+      .lean();
 
     if (!user) {
       return res.status(404).json({
@@ -434,11 +437,12 @@ const getProfile = async (req, res) => {
 
     if (user.tenancy) {
       const Tenancy = require('../models/Tenancy');
-      const tenancy = await Tenancy.findById(user.tenancy._id).select('name slug subdomain branding subscription');
+      const tenancy = await Tenancy.findById(user.tenancy)
+        .select('name slug subdomain branding subscription status')
+        .lean();
 
       if (tenancy) {
         features = tenancy.subscription?.features || {};
-        
         tenancyData = {
           _id: tenancy._id,
           name: tenancy.name,

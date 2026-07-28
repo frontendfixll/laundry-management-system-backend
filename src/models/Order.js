@@ -225,6 +225,9 @@ orderSchema.index({ customer: 1, createdAt: -1 });
 orderSchema.index({ branch: 1, status: 1 });
 orderSchema.index({ status: 1, createdAt: -1 });
 orderSchema.index({ pickupDate: 1 });
+orderSchema.index({ tenancy: 1, status: 1 });
+orderSchema.index({ tenancy: 1, createdAt: -1 });
+orderSchema.index({ tenancy: 1, paymentStatus: 1 });
 
 // Generate order number and barcode
 orderSchema.pre('save', async function(next) {
