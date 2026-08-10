@@ -31,11 +31,11 @@ router.get('/plans', async (req, res) => {
     const queryTimeout = isVercel ? 3000 : 10000;
 
     // Only show plans that are active AND marked to show on marketing
-    const plans = await BillingPlan.find({ 
+    const plans = await BillingPlan.find({
       isActive: true,
-      showOnMarketing: true 
+      showOnMarketing: true
     })
-      .select('name displayName description price features isPopular badge trialDays sortOrder')
+      .select('name displayName description price prices defaultCurrency features isPopular badge trialDays sortOrder')
       .sort({ sortOrder: 1, 'price.monthly': 1 })
       .maxTimeMS(queryTimeout);
 
@@ -101,11 +101,11 @@ router.get('/plans', async (req, res) => {
  */
 router.get('/plans/:id', async (req, res) => {
   try {
-    const plan = await BillingPlan.findOne({ 
+    const plan = await BillingPlan.findOne({
       _id: req.params.id,
       isActive: true,
-      showOnMarketing: true 
-    }).select('name displayName description price features isPopular badge trialDays');
+      showOnMarketing: true
+    }).select('name displayName description price prices defaultCurrency features isPopular badge trialDays');
 
     if (!plan) {
       return res.status(404).json({
