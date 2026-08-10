@@ -20,6 +20,23 @@ const billingPlanSchema = new mongoose.Schema({
     monthly: { type: Number, default: 0 },
     yearly: { type: Number, default: 0 }
   },
+
+  // Multi-currency pricing: { USD: { monthly: 29, yearly: 290 }, INR: { monthly: 2499, yearly: 24990 } }
+  prices: {
+    type: Map,
+    of: {
+      monthly: { type: Number, default: 0 },
+      yearly: { type: Number, default: 0 }
+    },
+    default: new Map()
+  },
+
+  // Default currency for this plan (e.g., 'INR', 'USD')
+  defaultCurrency: {
+    type: String,
+    default: 'INR',
+    enum: ['INR', 'USD', 'EUR', 'GBP']
+  },
   
   // Dynamic features - supports any feature key with boolean or number value
   // Example: { campaigns: true, loyalty_points: false, max_orders: 500 }
