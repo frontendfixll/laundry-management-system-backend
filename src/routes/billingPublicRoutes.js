@@ -45,10 +45,19 @@ router.get('/plans', async (req, res) => {
       .sort({ category: 1, sortOrder: 1 })
       .maxTimeMS(queryTimeout);
 
+    // Convert Mongoose Map to plain object for JSON serialization
+    const plansWithPrices = plans.map(plan => {
+      const planObj = plan.toObject();
+      if (plan.prices instanceof Map) {
+        planObj.prices = Object.fromEntries(plan.prices);
+      }
+      return planObj;
+    });
+
     res.json({
       success: true,
-      data: { 
-        plans,
+      data: {
+        plans: plansWithPrices,
         featureDefinitions
       }
     });
@@ -114,9 +123,15 @@ router.get('/plans/:id', async (req, res) => {
       });
     }
 
+    // Convert Mongoose Map to plain object for JSON serialization
+    const planObj = plan.toObject();
+    if (plan.prices instanceof Map) {
+      planObj.prices = Object.fromEntries(plan.prices);
+    }
+
     res.json({
       success: true,
-      data: { plan }
+      data: { plan: planObj }
     });
   } catch (error) {
     console.error('Error fetching billing plan:', error);
