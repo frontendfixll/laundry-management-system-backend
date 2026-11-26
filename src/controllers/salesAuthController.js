@@ -3,7 +3,6 @@ const crypto = require('crypto');
 const SalesUser = require('../models/SalesUser');
 const { sendSuccess, sendError, asyncHandler } = require('../utils/helpers');
 const { validationResult } = require('express-validator');
-const geoip = require('geoip-lite');
 
 /**
  * Generate JWT token for sales user
@@ -98,8 +97,7 @@ exports.login = asyncHandler(async (req, res) => {
     const sessionId = crypto.randomBytes(32).toString('hex');
     const ipAddress = req.ip || req.connection.remoteAddress;
     const userAgent = req.get('user-agent') || 'Unknown';
-    const geo = geoip.lookup(ipAddress);
-    const location = geo ? `${geo.city}, ${geo.country}` : 'Unknown';
+    const location = 'Unknown';
     
     const sessionExpiry = rememberMe 
       ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) // 30 days

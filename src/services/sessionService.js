@@ -1,5 +1,4 @@
 const crypto = require('crypto')
-const geoip = require('geoip-lite')
 const AuditLog = require('../models/AuditLog')
 
 class SessionService {
@@ -15,27 +14,9 @@ class SessionService {
 
   // Get location from IP
   getLocationFromIP(ip) {
-    try {
-      // Skip localhost and private IPs
-      if (ip === '127.0.0.1' || ip === '::1' || ip.startsWith('192.168.') || ip.startsWith('10.')) {
-        return { country: 'Local', city: 'Local' }
-      }
-
-      const geo = geoip.lookup(ip)
-      if (geo) {
-        return {
-          country: geo.country,
-          city: geo.city,
-          coordinates: {
-            lat: geo.ll[0],
-            lng: geo.ll[1]
-          }
-        }
-      }
-    } catch (error) {
-      console.error('Error getting location:', error)
+    if (ip === '127.0.0.1' || ip === '::1' || ip.startsWith('192.168.') || ip.startsWith('10.')) {
+      return { country: 'Local', city: 'Local' }
     }
-    
     return { country: 'Unknown', city: 'Unknown' }
   }
 

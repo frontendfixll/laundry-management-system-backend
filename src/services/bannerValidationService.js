@@ -1,5 +1,4 @@
 const BannerTemplate = require('../models/BannerTemplate');
-const sharp = require('sharp');
 
 class BannerValidationService {
   /**
@@ -87,54 +86,27 @@ class BannerValidationService {
   }
   
   /**
-   * Validate image dimensions and size
+   * Validate image file size.
+   * Dimension validation happens post-upload via Cloudinary's response (width/height).
    */
   async validateImageDimensions(imageBuffer, template) {
-    try {
-      const metadata = await sharp(imageBuffer).metadata();
-      const errors = [];
-      
-      // Check dimensions
-      if (template.layout.image.width > 0 && template.layout.image.height > 0) {
-        const expectedWidth = template.layout.image.width;
-        const expectedHeight = template.layout.image.height;
-        
-        // Allow 10% tolerance
-        const widthTolerance = expectedWidth * 0.1;
-        const heightTolerance = expectedHeight * 0.1;
-        
-        if (Math.abs(metadata.width - expectedWidth) > widthTolerance) {
-          errors.push(`Image width should be approximately ${expectedWidth}px (got ${metadata.width}px)`);
-        }
-        
-        if (Math.abs(metadata.height - expectedHeight) > heightTolerance) {
-          errors.push(`Image height should be approximately ${expectedHeight}px (got ${metadata.height}px)`);
-        }
-      }
-      
-      // Check file size
-      const fileSizeKB = imageBuffer.length / 1024;
-      if (template.layout.image.maxSizeKB && fileSizeKB > template.layout.image.maxSizeKB) {
-        errors.push(`Image size (${Math.round(fileSizeKB)}KB) exceeds maximum of ${template.layout.image.maxSizeKB}KB`);
-      }
-      
-      return {
-        valid: errors.length === 0,
-        errors,
-        metadata: {
-          width: metadata.width,
-          height: metadata.height,
-          format: metadata.format,
-          sizeKB: Math.round(fileSizeKB)
-        }
-      };
-    } catch (error) {
-      return {
-        valid: false,
-        errors: ['Invalid image file or corrupted image'],
-        metadata: null
-      };
+    const errors = [];
+    const fileSizeKB = imageBuffer.length / 1024;
+
+    if (template.layout.image.maxSizeKB && fileSizeKB > template.layout.image.maxSizeKB) {
+      errors.push(`Image size (${Math.round(fileSizeKB)}KB) exceeds maximum of ${template.layout.image.maxSizeKB}KB`);
     }
+
+    return {
+      valid: errors.length === 0,
+      errors,
+      metadata: {
+        width: 0,
+        height: 0,
+        format: 'unknown',
+        sizeKB: Math.round(fileSizeKB)
+      }
+    };
   }
   
   /**

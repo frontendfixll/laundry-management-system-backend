@@ -1,224 +1,156 @@
 const multer = require('multer');
 const path = require('path');
-const fs = require('fs').promises;
-const sharp = require('sharp');
+const crypto = require('crypto');
 
-// Configure multer for memory storage
+// Multer: memory storage — no local disk writes (serverless-safe)
 const storage = multer.memoryStorage();
 
-// File filter for images only
 const fileFilter = (req, file, cb) => {
   const allowedTypes = /jpeg|jpg|png|gif|webp/;
   const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
   const mimetype = allowedTypes.test(file.mimetype);
-
   if (mimetype && extname) {
     return cb(null, true);
-  } else {
-    cb(new Error('Only image files are allowed (jpeg, jpg, png, gif, webp)'));
   }
+  cb(new Error('Only image files are allowed (jpeg, jpg, png, gif, webp)'));
 };
 
-// Multer upload configuration
 const upload = multer({
-  storage: storage,
-  limits: {
-    fileSize: 5 * 1024 * 1024 // 5MB limit
-  },
-  fileFilter: fileFilter
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter,
 });
 
-/**
- * Validate image file
- * @param {Buffer} buffer - Image buffer
- * @returns {Promise<Object>} - Image metadata
- */
+// Parse CLOUDINARY_URL = cloudinary://api_key:api_secret@cloud_name
+function getCloudinaryCredentials() {
+  const url = process.env.CLOUDINARY_URL;
+  if (!url) throw new Error('CLOUDINARY_URL env var not set');
+  const parsed = new URL(url);
+  return {
+    cloudName: parsed.hostname,
+    apiKey: parsed.username,
+    apiSecret: parsed.password,
+  };
+}
+
+// Upload buffer to Cloudinary via REST API — no SDK needed.
+// Requires env var: CLOUDINARY_URL=cloudinary://api_key:api_secret@cloud_name
+async function uploadToCloudinary(buffer, folder = 'laundrylobby', mimeType = 'image/jpeg') {
+  const { cloudName, apiKey, apiSecret } = getCloudinaryCredentials();
+
+  const timestamp = Math.round(Date.now() / 1000);
+  const paramsToSign = `folder=${folder}&timestamp=${timestamp}`;
+  const signature = crypto.createHash('sha1')
+    .update(paramsToSign + apiSecret)
+    .digest('hex');
+
+  const base64 = buffer.toString('base64');
+  const dataUri = `data:${mimeType};base64,${base64}`;
+
+  const body = new URLSearchParams();
+  body.append('file', dataUri);
+  body.append('folder', folder);
+  body.append('timestamp', String(timestamp));
+  body.append('api_key', apiKey);
+  body.append('signature', signature);
+
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+    method: 'POST',
+    body,
+  });
+
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(`Cloudinary upload failed (${res.status}): ${err}`);
+  }
+
+  return res.json(); // { secure_url, public_id, width, height, format, bytes, ... }
+}
+
 const validateImage = async (buffer) => {
-  try {
-    const metadata = await sharp(buffer).metadata();
-    
-    // Check dimensions
-    if (metadata.width > 4000 || metadata.height > 4000) {
-      throw new Error('Image dimensions too large. Maximum 4000x4000 pixels');
-    }
-    
-    if (metadata.width < 100 || metadata.height < 100) {
-      throw new Error('Image dimensions too small. Minimum 100x100 pixels');
-    }
-    
-    return metadata;
-  } catch (error) {
-    throw new Error(`Image validation failed: ${error.message}`);
+  const sizeBytes = buffer.length;
+  if (sizeBytes > 5 * 1024 * 1024) {
+    throw new Error('Image too large. Maximum 5MB');
   }
+  if (sizeBytes < 100) {
+    throw new Error('Image file appears to be empty or corrupt');
+  }
+  return { size: sizeBytes };
 };
 
-/**
- * Optimize image
- * @param {Buffer} buffer - Original image buffer
- * @param {Object} options - Optimization options
- * @returns {Promise<Buffer>} - Optimized image buffer
- */
-const optimizeImage = async (buffer, options = {}) => {
-  const {
-    width = 1200,
-    height = null,
-    quality = 80,
-    format = 'webp'
-  } = options;
-
-  try {
-    let image = sharp(buffer);
-    
-    // Resize if needed
-    if (width || height) {
-      image = image.resize(width, height, {
-        fit: 'inside',
-        withoutEnlargement: true
-      });
-    }
-    
-    // Convert to specified format with quality
-    switch (format) {
-      case 'jpeg':
-      case 'jpg':
-        image = image.jpeg({ quality });
-        break;
-      case 'png':
-        image = image.png({ quality });
-        break;
-      case 'webp':
-        image = image.webp({ quality });
-        break;
-      default:
-        image = image.webp({ quality });
-    }
-    
-    return await image.toBuffer();
-  } catch (error) {
-    throw new Error(`Image optimization failed: ${error.message}`);
-  }
-};
-
-/**
- * Save image to local storage
- * @param {Buffer} buffer - Image buffer
- * @param {String} filename - Filename
- * @param {String} folder - Folder path
- * @returns {Promise<String>} - File path
- */
-const saveToLocal = async (buffer, filename, folder = 'uploads/banners') => {
-  try {
-    const uploadDir = path.join(process.cwd(), 'public', folder);
-    
-    // Create directory if it doesn't exist
-    await fs.mkdir(uploadDir, { recursive: true });
-    
-    const filepath = path.join(uploadDir, filename);
-    await fs.writeFile(filepath, buffer);
-    
-    // Return relative URL path
-    return `/${folder}/${filename}`;
-  } catch (error) {
-    throw new Error(`Failed to save image: ${error.message}`);
-  }
-};
-
-/**
- * Delete image from local storage
- * @param {String} filepath - File path
- * @returns {Promise<Boolean>}
- */
-const deleteFromLocal = async (filepath) => {
-  try {
-    const fullPath = path.join(process.cwd(), 'public', filepath);
-    await fs.unlink(fullPath);
-    return true;
-  } catch (error) {
-    console.error('Error deleting file:', error);
-    return false;
-  }
-};
-
-/**
- * Upload image (main function)
- * @param {Buffer} buffer - Image buffer
- * @param {String} originalname - Original filename
- * @param {Object} options - Upload options
- * @returns {Promise<Object>} - Upload result
- */
 const uploadImage = async (buffer, originalname, options = {}) => {
-  try {
-    // Validate image
-    const metadata = await validateImage(buffer);
-    
-    // Optimize image
-    const optimizedBuffer = await optimizeImage(buffer, options);
-    
-    // Generate unique filename
-    const timestamp = Date.now();
-    const ext = options.format || 'webp';
-    const filename = `banner-${timestamp}-${Math.random().toString(36).substring(7)}.${ext}`;
-    
-    // Save to local storage (or upload to cloud storage like Cloudinary/S3)
-    const url = await saveToLocal(optimizedBuffer, filename, options.folder);
-    
-    return {
-      success: true,
-      url,
-      filename,
-      size: optimizedBuffer.length,
-      width: metadata.width,
-      height: metadata.height,
-      format: ext
-    };
-  } catch (error) {
-    throw new Error(`Image upload failed: ${error.message}`);
-  }
+  await validateImage(buffer);
+
+  const folder = options.folder || 'laundrylobby/banners';
+  const ext = path.extname(originalname).toLowerCase().replace('.', '') || 'jpeg';
+  const mimeType = `image/${ext === 'jpg' ? 'jpeg' : ext}`;
+
+  const result = await uploadToCloudinary(buffer, folder, mimeType);
+
+  return {
+    success: true,
+    url: result.secure_url,
+    publicId: result.public_id,
+    filename: result.public_id,
+    size: result.bytes,
+    width: result.width,
+    height: result.height,
+    format: result.format,
+  };
 };
 
-/**
- * Delete image
- * @param {String} url - Image URL
- * @returns {Promise<Boolean>}
- */
-const deleteImage = async (url) => {
+// Delete image from Cloudinary by public_id
+const deleteImage = async (publicIdOrUrl) => {
   try {
-    // Extract filepath from URL
-    const filepath = url.replace(/^\//, '');
-    return await deleteFromLocal(filepath);
-  } catch (error) {
-    console.error('Error deleting image:', error);
+    let cloudName, apiKey, apiSecret;
+    try {
+      ({ cloudName, apiKey, apiSecret } = getCloudinaryCredentials());
+    } catch {
+      return false;
+    }
+
+    // Accept either a public_id or a Cloudinary URL
+    let publicId = publicIdOrUrl;
+    if (publicIdOrUrl.startsWith('http')) {
+      const match = publicIdOrUrl.match(/\/v\d+\/(.+)\.[a-z]+$/i);
+      if (match) publicId = match[1];
+    }
+
+    const timestamp = Math.round(Date.now() / 1000);
+    const paramsToSign = `public_id=${publicId}&timestamp=${timestamp}`;
+    const signature = crypto.createHash('sha1')
+      .update(paramsToSign + apiSecret)
+      .digest('hex');
+
+    const body = new URLSearchParams();
+    body.append('public_id', publicId);
+    body.append('timestamp', String(timestamp));
+    body.append('api_key', apiKey);
+    body.append('signature', signature);
+
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/destroy`, {
+      method: 'POST',
+      body,
+    });
+
+    return res.ok;
+  } catch (err) {
+    console.error('Cloudinary delete error:', err);
     return false;
   }
 };
 
-/**
- * Generate thumbnail
- * @param {Buffer} buffer - Original image buffer
- * @param {Number} size - Thumbnail size
- * @returns {Promise<Buffer>}
- */
-const generateThumbnail = async (buffer, size = 200) => {
-  try {
-    return await sharp(buffer)
-      .resize(size, size, {
-        fit: 'cover',
-        position: 'center'
-      })
-      .webp({ quality: 70 })
-      .toBuffer();
-  } catch (error) {
-    throw new Error(`Thumbnail generation failed: ${error.message}`);
-  }
+// Returns a Cloudinary transformation URL for a thumbnail
+// Works without any processing on the backend
+const generateThumbnailUrl = (cloudinaryUrl, size = 200) => {
+  if (!cloudinaryUrl || !cloudinaryUrl.includes('cloudinary.com')) return cloudinaryUrl;
+  return cloudinaryUrl.replace('/upload/', `/upload/w_${size},h_${size},c_fill,f_webp,q_70/`);
 };
 
 module.exports = {
   upload,
   validateImage,
-  optimizeImage,
   uploadImage,
   deleteImage,
-  saveToLocal,
-  deleteFromLocal,
-  generateThumbnail
+  generateThumbnailUrl,
 };

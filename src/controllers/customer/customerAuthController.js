@@ -131,9 +131,8 @@ exports.firebaseLogin = async (req, res) => {
 
     let firebaseUser;
     try {
-      const { getFirebaseApp, admin } = require('../../config/firebase-admin-config');
-      getFirebaseApp();
-      firebaseUser = await admin.auth().verifyIdToken(idToken);
+      const { verifyIdToken } = require('../../services/firebaseAdminService');
+      firebaseUser = await verifyIdToken(idToken);
     } catch (e) {
       return res.status(401).json({ success: false, error: 'Invalid or expired Firebase token' });
     }

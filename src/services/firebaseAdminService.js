@@ -1,52 +1,67 @@
-// Firebase Admin SDK wrapper — used only by the customer-app auth flow to
-// verify phone-OTP-derived Firebase ID tokens. Lazy-initialized so existing
-// deployments without Firebase service-account env vars don't crash on boot.
+// Verifies Firebase ID tokens (issued after phone-OTP on the client) without
+// the firebase-admin SDK. Uses jsonwebtoken + Google's public key endpoint.
+// Saves ~25 MB from the Vercel lambda bundle.
 
-const admin = require('firebase-admin');
+const https = require('https');
+const jwt = require('jsonwebtoken');
 
-let initialized = false;
-let initError = null;
+let cachedKeys = null;
+let cacheExpiry = 0;
 
-function initFirebase() {
-  if (initialized || initError) return;
+function fetchPublicKeys() {
+  return new Promise((resolve, reject) => {
+    https.get(
+      'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+      (res) => {
+        let data = '';
+        res.on('data', (chunk) => { data += chunk; });
+        res.on('end', () => {
+          try {
+            const keys = JSON.parse(data);
+            const cc = res.headers['cache-control'] || '';
+            const match = cc.match(/max-age=(\d+)/);
+            const maxAge = match ? parseInt(match[1], 10) : 3600;
+            cacheExpiry = Date.now() + maxAge * 1000;
+            cachedKeys = keys;
+            resolve(keys);
+          } catch (e) {
+            reject(new Error('Failed to parse Firebase public keys: ' + e.message));
+          }
+        });
+      }
+    ).on('error', (e) => reject(new Error('Failed to fetch Firebase public keys: ' + e.message)));
+  });
+}
 
-  try {
-    // Prefer FIREBASE_SERVICE_ACCOUNT_JSON (entire JSON inline, useful on Vercel)
-    // Fall back to individual env vars
-    let credential;
-    if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
-      const json = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
-      credential = admin.credential.cert(json);
-    } else if (process.env.FIREBASE_PROJECT_ID && process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY) {
-      credential = admin.credential.cert({
-        projectId: process.env.FIREBASE_PROJECT_ID,
-        clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-        // Vercel env vars escape newlines as \\n
-        privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n')
-      });
-    } else {
-      throw new Error(
-        'Firebase credentials missing — set FIREBASE_SERVICE_ACCOUNT_JSON ' +
-        'or (FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY)'
-      );
-    }
-
-    admin.initializeApp({ credential });
-    initialized = true;
-    console.log('✅ Firebase Admin SDK initialized for customer-app auth');
-  } catch (err) {
-    initError = err;
-    console.error('❌ Firebase Admin SDK init failed:', err.message);
-  }
+async function getPublicKeys() {
+  if (cachedKeys && Date.now() < cacheExpiry) return cachedKeys;
+  return fetchPublicKeys();
 }
 
 // Verify a Firebase ID token (typically obtained after phone-OTP on the client).
 // Returns the decoded token: { uid, phone_number, email?, ... }
 async function verifyIdToken(idToken) {
-  initFirebase();
-  if (initError) throw initError;
-  if (!initialized) throw new Error('Firebase Admin not initialized');
-  return admin.auth().verifyIdToken(idToken);
+  const projectId = process.env.FIREBASE_PROJECT_ID;
+  if (!projectId) throw new Error('FIREBASE_PROJECT_ID env var not set');
+
+  let kid;
+  try {
+    const headerB64 = idToken.split('.')[0];
+    const header = JSON.parse(Buffer.from(headerB64, 'base64').toString('utf8'));
+    kid = header.kid;
+  } catch {
+    throw new Error('Malformed Firebase ID token');
+  }
+
+  const keys = await getPublicKeys();
+  const cert = keys[kid];
+  if (!cert) throw new Error(`Firebase public key not found for kid: ${kid}`);
+
+  return jwt.verify(idToken, cert, {
+    algorithms: ['RS256'],
+    audience: projectId,
+    issuer: `https://securetoken.google.com/${projectId}`,
+  });
 }
 
 module.exports = { verifyIdToken };
